@@ -334,7 +334,7 @@ def message(key, exam=d(4), send_on=None, name="Dr. Doe", case="15419897"):
 def test_every_email_names_the_case_the_exam_and_the_sender(key):
     subject, body = message(key)
     assert "15419897" in subject and "15419897" in body
-    assert "Monday, May 4, 2026" in body
+    assert "(exam Monday, May 4)" in body
     assert body.startswith("Hello Dr. Doe,")
     assert body.endswith("Trinity Tree Psychological Services")
 
@@ -365,44 +365,103 @@ def test_without_a_provider_name_the_greeting_is_plain():
     assert message(DAY_5, name="  ")[1].startswith("Hello,\n")
 
 
-def test_day_1_gives_the_48_hour_target_and_the_report_due_date():
-    subject, body = message(DAY_1)
-    assert "behavioral observations and testing materials" in subject
-    assert "48 hours" in body and "Thursday, May 14, 2026" in body
+# The wording Dr. approved, for the example in the approval document: exam Monday,
+# November 2, case 15419900, Dr. Smith. Dr.'s changes are applied: the reply line, the
+# sign-off on two lines, and both doctors copied on the overdue notice.
+TAIL = "\n\nReply to this email with any questions.\n\nThank you,\nTrinity Tree Psychological Services"
+APPROVED = {
+    DAY_1: (
+        date(2026, 11, 3),
+        "DDS case 15419900: materials needed",
+        "Please upload the behavioral observations and testing materials for DDS case 15419900 "
+        "(exam Monday, November 2). The report is due Thursday, November 12, in 9 days.",
+    ),
+    DAY_3: (
+        date(2026, 11, 5),
+        "DDS case 15419900: materials overdue",
+        "The behavioral observations and testing materials for DDS case 15419900 (exam Monday, "
+        "November 2) have not been uploaded yet. Please upload them as soon as you can. The report "
+        "is due Thursday, November 12, in 7 days.",
+    ),
+    DAY_5: (
+        date(2026, 11, 9),
+        "DDS case 15419900: report check-in",
+        "A quick check-in on the report for DDS case 15419900 (exam Monday, November 2). It is due "
+        "Thursday, November 12, in 3 days.",
+    ),
+    DAY_8: (
+        date(2026, 11, 10),
+        "DDS case 15419900: report due in 2 days",
+        "The report for DDS case 15419900 (exam Monday, November 2) is due Thursday, November 12, "
+        "in 2 days.",
+    ),
+    DAY_10: (
+        date(2026, 11, 12),
+        "DDS case 15419900: report due today",
+        "The report for DDS case 15419900 (exam Monday, November 2) is due today.",
+    ),
+    DAY_11_OVERDUE: (
+        date(2026, 11, 13),
+        "OVERDUE: DDS case 15419900 report",
+        "The report for DDS case 15419900 (exam Monday, November 2) was due on Thursday, November 12 "
+        "and is now 1 day overdue. Dr. Shelton and Dr. Nguyen are copied on this notice. Please "
+        "submit it as soon as possible.",
+    ),
+}
 
 
-def test_day_5_gives_the_due_date():
-    assert "due on Thursday, May 14, 2026" in message(DAY_5)[1]
+@pytest.mark.parametrize("key", KEYS)
+def test_each_email_says_exactly_what_dr_approved(key):
+    send_on, subject, text = APPROVED[key]
+    exam = date(2026, 11, 2)
+    assert send_date(exam, BY_KEY[key]) == send_on  # the example's own send dates
+    assert build_message(BY_KEY[key], "15419900", exam, send_on, "Dr. Smith") == (
+        subject,
+        "Hello Dr. Smith,\n\n" + text + TAIL,
+    )
 
 
-def test_day_8_on_its_own_day_says_two_days():
-    subject, body = message(DAY_8)  # Tuesday May 12, due Thursday May 14
-    assert "due in 2 days" in subject and "due in 2 days" in body
+def test_a_countdown_of_one_day_is_singular():
+    exam = d(7)  # Thursday exam: Day 10 is Sunday May 17, goes out Friday May 15, two days ahead
+    assert "in 2 days" in message(DAY_10, exam=exam)[1]
+    # Day 8 on a Tuesday for a Thursday due date is two days; a Wednesday send would be one.
+    subject, body = build_message(BY_KEY[DAY_8], "1", d(4), d(13), "Dr. Doe")
+    assert subject == "DDS case 1: report due in 1 day"
+    assert "is due Thursday, May 14, in 1 day." in body
 
 
-def test_day_8_moved_to_a_friday_names_the_date_instead_of_saying_two_days():
+def test_day_8_moved_to_a_friday_counts_the_real_days():
     exam = d(8)  # Friday exam: Day 8 is Saturday, goes out Friday May 15, report due Monday May 18
     subject, body = message(DAY_8, exam=exam)
-    assert "2 days" not in subject + body
-    assert "due on Monday, May 18, 2026" in body
-
-
-def test_day_10_on_the_due_day_says_today():
-    subject, body = message(DAY_10)  # Thursday May 14, due Thursday May 14
-    assert "due today" in subject and "due today" in body
+    assert subject == "DDS case 15419897: report due in 3 days"
+    assert "is due Monday, May 18, in 3 days." in body
 
 
 def test_day_10_moved_back_to_a_friday_never_says_today():
     exam = d(7)  # Thursday exam: Day 10 is Sunday May 17, goes out Friday May 15
     subject, body = message(DAY_10, exam=exam)
     assert "today" not in subject + body
-    assert "due on Sunday, May 17, 2026" in body
+    assert subject == "DDS case 15419897: report due in 2 days"
+    assert "is due Sunday, May 17, in 2 days." in body
 
 
-def test_the_overdue_notice_says_it_was_due_and_names_who_is_copied():
+def test_day_1_moved_to_a_monday_counts_from_the_day_it_goes_out():
+    exam = d(8)  # Friday exam: Day 1 is Saturday, goes out Monday May 11, report due Monday May 18
+    _, body = message(DAY_1, exam=exam)
+    assert "The report is due Monday, May 18, in 7 days." in body
+
+
+def test_the_overdue_notice_counts_the_days_overdue_including_a_weekend():
+    _, body = message(DAY_11_OVERDUE)  # Friday May 15, due Thursday May 14
+    assert "was due on Thursday, May 14 and is now 1 day overdue." in body
+    exam = d(5)  # Tuesday exam: due Friday May 15, Day 11 is Saturday, goes out Monday May 18
+    _, body = message(DAY_11_OVERDUE, exam=exam)
+    assert "was due on Friday, May 15 and is now 3 days overdue." in body
+
+
+def test_the_overdue_notice_names_who_is_copied():
     subject, body = message(DAY_11_OVERDUE)
     assert subject.startswith("OVERDUE")
-    assert "was due on Thursday, May 14, 2026" in body
     assert "Dr. Shelton and Dr. Nguyen are copied on this notice." in body
 
 

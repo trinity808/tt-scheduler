@@ -1,11 +1,12 @@
 """
 Tests for the reminders preview: planning which reminders are due (app/reminders.py),
-the report it prints (app/reminders_report.py), and the command line, main(), when it 
+the report it prints (app/reminders_report.py), and the command line, main(), when it
 only previews. Sending is tested in tests/test_reminders_live.py.
 
-A preview writes nothing, so every test also checks that. The logger is shared by the 
-whole process, so each test starts and ends with it clean (see tests/log_cleanup.py). 
-It doesn't pass records up to pytest, so the logging tests read the log files.
+A preview writes nothing, so every test also checks that. The
+logger is shared by the whole process, so each test starts and ends with it clean
+(see tests/log_cleanup.py). It doesn't pass records up to pytest, so the logging tests
+read the log files.
 
 The calendar used is May 2026, where May 4 is a Monday. Test addresses are made up and
 unique, so a test can check that none of them ever reaches the report or the log.
@@ -76,7 +77,7 @@ def test_a_case_with_a_reminder_due_would_be_sent_one_with_the_right_text():
     plan = plan_for(d(11), [case("111")])
     (planned,) = plan.to_send
     assert (planned.case.case_id, planned.reminder.key) == ("111", "DAY_5")
-    assert planned.subject == "Check-in: report for DDS case 111"
+    assert planned.subject == "DDS case 111: report check-in"
     assert planned.body.startswith("Hello Dr. Doe,")
     assert (plan.looked_at, plan.nothing_due, plan.problems) == (1, 0, [])
 
@@ -247,7 +248,7 @@ def test_the_report_lists_each_reminder_with_the_provider_and_the_subject_but_no
     text = format_report(plan_for(d(11), [case("111")]))
     assert "Would send (1):" in text
     assert "Case 111: Day 5 report check-in to Dr. Doe (exam Monday, May 4, 2026)" in text
-    assert "Subject: Check-in: report for DDS case 111" in text
+    assert "Subject: DDS case 111: report check-in" in text
     assert_no_address(text)
 
 

@@ -162,12 +162,25 @@ def decide_reminders(
 # --- What the email says --------------------------------------------------
 
 
-def _long_date(day):
-    return f"{day:%A}, {day:%B} {day.day}, {day.year}"
+def _short_date(day):
+    """Thursday, November 12. The email names no year: it is always about the coming days."""
+    return f"{day:%A}, {day:%B} {day.day}"
 
 
-def _when_due(send_on, due):
-    return "today" if send_on == due else f"on {_long_date(due)}"
+def _days(count):
+    return f"{count} day" if count == 1 else f"{count} days"
+
+
+def _due_phrase(due, send_on):
+    """'today', or 'Thursday, November 12, in 9 days', counted from the day it is sent."""
+    days_left = (due - send_on).days
+    return "today" if days_left == 0 else f"{_short_date(due)}, in {_days(days_left)}"
+
+
+def _subject_when(due, send_on):
+    """'today' or 'in 2 days', for a subject."""
+    days_left = (due - send_on).days
+    return "today" if days_left == 0 else f"in {_days(days_left)}"
 
 
 REPLY_LINE = "Reply to this email with any questions."
@@ -176,52 +189,44 @@ SIGN_OFF = "Thank you,\nTrinity Tree Psychological Services"
 
 def build_message(reminder, case_id, exam_date, send_on, provider_name=""):
     """
-    (subject, body) for a reminder. The body names the case ID and dates only, never
-    the patient. Wording that depends on timing ("due today", "in 2 days") is
-    chosen from the real dates, so a reminder moved off a weekend never says
-    something untrue.
+    (subject, body) for a reminder: the wording Dr. approved. The body names the
+    case ID and dates only, never the patient. Every countdown ("in 9 days", "1 day
+    overdue") is worked out from the real dates, so a reminder moved off a weekend
+    never says something untrue.
     """
     due = report_due_date(exam_date)
-    exam = _long_date(exam_date)
+    exam = _short_date(exam_date)
     greeting = f"Hello {provider_name.strip()}," if provider_name.strip() else "Hello,"
     case = f"DDS case {case_id}"
 
     if reminder.key == DAY_1:
-        subject = f"{case}: please upload behavioral observations and testing materials"
+        subject = f"{case}: materials needed"
         text = (
-            f"The exam for {case} was on {exam}. Please upload the behavioral "
-            "observations and testing materials for this case. Our internal target "
-            "is within 48 hours of the exam."
-            f"\n\nThe report is due {_when_due(send_on, due)}."
+            f"Please upload the behavioral observations and testing materials for {case} "
+            f"(exam {exam}). The report is due {_due_phrase(due, send_on)}."
         )
     elif reminder.key == DAY_3:
-        subject = f"Reminder: materials for {case} are overdue"
+        subject = f"{case}: materials overdue"
         text = (
-            f"The behavioral observations and testing materials for {case} "
-            f"(exam on {exam}) haven't been uploaded yet. Please upload them as "
-            "soon as possible."
+            f"The behavioral observations and testing materials for {case} (exam {exam}) "
+            "have not been uploaded yet. Please upload them as soon as you can. "
+            f"The report is due {_due_phrase(due, send_on)}."
         )
     elif reminder.key == DAY_5:
-        subject = f"Check-in: report for {case}"
+        subject = f"{case}: report check-in"
         text = (
-            f"This is a midpoint check-in on the report for {case} (exam on {exam}). "
-            f"The report is due on {_long_date(due)}."
+            f"A quick check-in on the report for {case} (exam {exam}). "
+            f"It is due {_due_phrase(due, send_on)}."
         )
-    elif reminder.key == DAY_8:
-        days_left = (due - send_on).days
-        when = "in 2 days" if days_left == 2 else f"on {_long_date(due)}"
-        subject = f"Report for {case} is due {when}"
-        text = f"The report for {case} (exam on {exam}) is due {when}."
-    elif reminder.key == DAY_10:
-        when = _when_due(send_on, due)
-        subject = f"Report for {case} is due {when}"
-        text = f"The report for {case} (exam on {exam}) is due {when}."
+    elif reminder.key in (DAY_8, DAY_10):
+        subject = f"{case}: report due {_subject_when(due, send_on)}"
+        text = f"The report for {case} (exam {exam}) is due {_due_phrase(due, send_on)}."
     elif reminder.key == DAY_11_OVERDUE:
-        subject = f"OVERDUE: report for {case}"
+        subject = f"OVERDUE: {case} report"
         text = (
-            f"The report for {case} (exam on {exam}) was due on {_long_date(due)} and "
-            "has not been submitted. Dr. Shelton and Dr. Nguyen are copied on this notice. Please "
-            "submit it as soon as possible."
+            f"The report for {case} (exam {exam}) was due on {_short_date(due)} and is now "
+            f"{_days((send_on - due).days)} overdue. Dr. Shelton and Dr. Nguyen are copied "
+            "on this notice. Please submit it as soon as possible."
         )
     else:
         raise ValueError(f"Unknown reminder: {reminder.key}")

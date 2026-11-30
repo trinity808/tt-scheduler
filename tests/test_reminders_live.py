@@ -298,7 +298,7 @@ def test_a_test_run_sends_every_email_to_the_test_address_with_nobody_copied(tmp
 def test_a_test_email_is_marked_and_says_who_it_was_for(tmp_path):
     web = go(tmp_path, TEST_RUN, sheet())
     check_in, overdue = web.sends
-    assert check_in["subject"] == "[TEST] Check-in: report for DDS case 111"
+    assert check_in["subject"] == "[TEST] DDS case 111: report check-in"
     assert check_in["body"].startswith("[TEST] This reminder would have gone to Dr. Doe.")
     assert "Dr. Smith, with the Director copied." in overdue["body"]
 
@@ -342,7 +342,7 @@ def test_with_nothing_due_it_does_not_sign_in(tmp_path, capsys):
 
 def test_a_case_in_finished_gets_nothing(tmp_path):
     web = go(tmp_path, TEST_RUN, sheet(finished=["111"]))
-    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: report for DDS case 222"]
+    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: DDS case 222 report"]
 
 
 def test_a_reminder_that_cant_go_is_reported_and_the_others_still_do(tmp_path, capsys):
@@ -366,7 +366,7 @@ def test_each_due_reminder_goes_to_its_provider_and_the_overdue_notice_copies_th
     check_in, overdue = web.sends
     assert (check_in["to"], check_in["cc"]) == (DOE_ADDRESS, [])
     assert (overdue["to"], overdue["cc"]) == (SMITH_ADDRESS, [DIRECTOR])
-    assert check_in["subject"] == "Check-in: report for DDS case 111"
+    assert check_in["subject"] == "DDS case 111: report check-in"
     assert check_in["body"].startswith("Hello Dr. Doe,")
     assert "[TEST]" not in check_in["subject"] + check_in["body"]
 
@@ -460,7 +460,7 @@ def test_a_refused_email_is_reported_the_rest_go_and_the_run_exits_with_an_error
     with pytest.raises(SystemExit) as stopped:
         go(tmp_path, TEST_RUN, sheet(), web=web)
     assert stopped.value.code == 1
-    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: report for DDS case 222"]
+    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: DDS case 222 report"]
     out = capsys.readouterr().out
     assert "Failed to send (1), to be tried again on the next run:" in out
     assert "Case 111: Day 5 report check-in to Dr. Doe (Microsoft refused the email (HTTP 400, ErrorInvalidRecipients))" in out
