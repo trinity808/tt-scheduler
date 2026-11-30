@@ -578,7 +578,7 @@ one in the `Reminders Sent` tab.
  
 | Day | Reminder | Goes out |
 |---|---|---|
-| 1 | Upload behavioral observations and testing materials (target: within 48 hours of the exam) | always |
+| 1 | Upload behavioral observations and testing materials | always |
 | 3 | Materials overdue | only if materials aren't uploaded (not sent yet, see below) |
 | 5 | Midpoint check-in on the report | until the report is in |
 | 8 | Report due in 2 days | until the report is in |
