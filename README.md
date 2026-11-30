@@ -32,13 +32,14 @@ The project also has a newer second part: tracking each case in a Google Sheet. 
 
 ### Google Sheet tracking
 
-- Adds each extracted case as a row on the sheet's `Ongoing` tab. A repeated PDF updates that row in place and flags it as a duplicate.
+- Adds each extracted case as a row on the sheet's `Ongoing` tab. A repeated PDF updates that row in place and flags it as a duplicate. Repeated PDFs can also refresh the Price field from the PDF; see the pricing section for this limitation.
 - Reads OA's notes in the Comments column (`Provider:`, `Psychometrist:`, `Add:`, `Change:`) and fills in the Provider and Psychometrist columns.
 - Resolves short test names such as `wms` or `wisc` into full service codes through a `Services` tab, and applies `Add:` and `Change:` lines to the case's Services Requested cell, marking each added or swapped test. Unknown or ambiguous names, and changes that don't fit the case, are flagged.
 - Flags problems directly on the sheet, with a note and, for cases, a colored cell, and prints a plain-language report after each run. The sweep previews by default and only writes with `--live`.
 - Moves a finished case from the `Ongoing` tab to the `Finished` tab.
 - Finds the screenshot a provider has submitted for each open case in Dropbox, and moves the case to the `Finished` tab with the screenshot's time as its completion date. This is a separate command and previews by default.
 - Saves each case's original list of tests as hidden data on its row when the case is added.
+- Recalculates case prices using every service in `Services Requested` and the corresponding prices in the `Services` tab. This is a separate command that previews by default and updates only the `Price` column with `--live`. Cases are checked even when their Comments cell is empty.
 
 ## Project Structure
 
@@ -68,11 +69,12 @@ The project also has a newer second part: tracking each case in a Google Sheet. 
 │   ├── services_tab.py           # Loads the Services tab and flags problems on it
 │   ├── services_update.py        # Decides what the cell should become, and when not to touch it
 │   ├── sheet_case_mover.py       # Moves a case from Ongoing to Finished
-│   ├── sheet_client.py           # Google Sheets connection and cell helpers
+│   ├── sheet_client.py           # Google Sheets connection, cell helpers, and service pricing calculations
 │   ├── sheets_metadata_client.py # The Google Sheets calls behind case_metadata.py
 │   ├── state_manager.py          # Unused, kept from the original project
 │   ├── sweep_report.py           # Plain-language console report for a sweep
-│   └── template_filler.py        # Report template placeholder replacement
+│   ├── template_filler.py        # Report template placeholder replacement
+│   └── update_service_prices.py  # Recalculates Ongoing case prices; preview by default
 ├── config/
 │   └── settings.json             # Runtime folders and scheduler settings
 ├── docs/
@@ -95,7 +97,7 @@ The project also has a newer second part: tracking each case in a Google Sheet. 
 └── scheduler local enabler steps.docx   # macOS scheduling guide
 ```
 
-Runtime folders such as `data/`, `logs/`, `reports/`, `.venv/`, `__pycache__/`, and `.env` stay out of GitHub, and so do the lock files (`scheduler.lock`, `sweep.lock`).
+Runtime folders such as `data/`, `logs/`, `reports/`, `.venv/`, `__pycache__/`, and `.env` stay out of GitHub, and so do the lock files (`scheduler.lock`, `sweep.lock`, `pricing.lock`).
 
 `templates/` and `testing pdfs/` are deliberately not in the repository either, since they may contain private claimant data. Ask a teammate for copies and place them at the project root. `main.py` needs the templates to run, and `tests/test_local_pipeline.py` skips itself when either folder is missing.
 
@@ -467,11 +469,13 @@ The code finds columns by their header name, not their position, so columns can 
 |---|---|
 | Ongoing | `Case ID` everywhere. `Provider`, `Psychometrist`, and `Comments` for the sweep. `Services Requested` for applying test changes (without it the sweep still runs, and says test changes can't be applied). The other headers are filled from the PDF if present and left blank if not. |
 | Finished | `Case ID`. Any header that also exists in Ongoing is copied across. `Payment Status` and `Date Completed` are filled only by whatever moves the case, and are blank otherwise. |
-| Services | `Code` and `Aliases`. `Name` is read too, as the description on lines the sweep adds, and may be blank. `Price` is not read. |
+| Services | `Code` and `Aliases` are required by the Comments sweep. `Name` supplies test descriptions and may be blank. The separate pricing command requires `Code` and `Price` to calculate case totals. |
 
 These columns are a draft and may change. If you rename or remove one, search the repository for the header's name to find what uses it, for example `git grep -n "Payment Status"`.
 
-Who fills what on the Ongoing tab: everything up to `Allegations`, plus `Price`, comes from the PDF. `Services Requested` also comes from the PDF, and the sweep adds to it when OA's comment asks for test changes. `Psychometrist` and `Provider` are filled by the sweep from the Comments column. `Comments` is written by OA. `Price` is the total printed on the PDF. Final billed amounts are set separately on the billing request forms and are not tracked here, and the sweep never changes `Price`.
+Who fills what on the Ongoing tab: the PDF importer initially fills case details, including `Services Requested` and `Price`. The Comments sweep updates requested services, Provider, and Psychometrist, but does not recalculate Price. The separate pricing command calculates Price by summing the prices of all services in `Services Requested`, using the `Services` tab. Each occurrence of a service is counted, including repeated codes.
+
+A repeated PDF can overwrite the calculated Price with the original PDF amount. Until this behavior is changed, rerun the pricing command after importing repeated PDFs. Final billed amounts remain separate.
 
 ### The Contacts tab: provider and psychometrist emails
  
@@ -567,7 +571,7 @@ If a change can't be applied, for example adding a test the case already has, or
  
 Please don't type into the Services Requested cell. A line typed there is kept but flagged, and a line the system can't read stops all updates to that case's tests until it is fixed or removed.
  
-Price is never changed.
+The Comments sweep does not change Price. The separate `app.update_service_prices` command recalculates Price using the Services tab.
  
 If a line can't be used, the Comments cell turns orange and gets a note saying what was wrong and what was done with that line. See [Flags on the sheet](#flags-on-the-sheet). Fix the comment, and the orange clears itself the next time the sweep runs.
 
@@ -641,6 +645,69 @@ Case 15419898:
 1 original list(s) saved.
 Flagged cases: 15419898
 ```
+
+### Updating case prices
+
+The pricing command recalculates the `Price` column for cases in `Ongoing` using the service prices configured in the `Services` tab.
+
+It runs independently of the Comments sweep, including for cases with empty Comments.
+
+**Commands**
+
+```bash
+python -m app.update_service_prices
+python -m app.update_service_prices --live
+python -m app.update_service_prices --pause
+```
+
+- Default: previews changes without writing to Google Sheets.
+- `--live`: updates prices that differ from the calculated total.
+- `--pause`: waits for Enter before closing.
+
+**Calculation**
+
+The command reads the current `Services Requested` cell, parses every service code, and sums the corresponding prices from the `Services` tab.
+
+Repeated service codes are counted for each occurrence.
+
+For example:
+
+| Code | Price |
+|---|---:|
+| `90791` | $217 |
+| `96101-WISC-V` | $175 |
+| `96101-WMS-IV` | $227 |
+| **Total** | **$619** |
+
+**Results**
+
+- `WOULD UPDATE`: A different total was calculated in preview mode.
+- `UPDATED`: The calculated total was written in live mode.
+- `UNCHANGED`: Price already matches the calculated total.
+- `SKIPPED`: Pricing could not be calculated safely.
+
+Cases with missing service prices, invalid service lines, or missing codes are skipped rather than receiving incomplete totals. Invalid or duplicate pricing entries in the Services tab are reported.
+
+The command returns a nonzero exit status when cases are skipped or execution fails.
+
+**Safety**
+
+Only `Ongoing` cases are updated. `Finished` is never changed.
+
+Live pricing uses `pricing.lock` to coordinate with the screenshot matcher and manual case-mover CLI. Before writing, it verifies that Case IDs remain in their expected rows and submits the price changes in a batch.
+
+The lock does not prevent manual Google Sheets edits or processes that do not honor the same lock. Lock takeover after the stale timeout can also allow overlap.
+
+**Logging**
+
+Results are written to:
+
+- `logs/pricing.log`
+- `logs/pricing_error.log`
+
+**Repeated PDFs**
+
+A repeated PDF currently refreshes Price from the PDF. This may overwrite a previously calculated service total. Rerun the pricing command after such imports until Price-preservation behavior is implemented.
  
 - It describes what **this run** changed, compared with the cell as it was, not what the cell says now. A case that was already current says `Tests: already up to date, no change`.
 - `Original tests saved from the sheet` means nothing was stored for that case, so its clean cell was taken as the original (see [Stored original tests](#stored-original-tests)).
@@ -736,8 +803,8 @@ Each row is one test. A row's `Code` is the code as the authorization PDF prints
 - its full code, `96101-WISC-V`
 - the part after the five digits, `WISC-V`, which is worked out automatically
 - anything in the `Aliases` column, separated by commas, such as `WISC`
-The `Name` column holds the text the PDF prints after the code, for example `Wechsler Intelligence Scale for Children - Ages 6 to 16 years`. It is the description on any line the sweep adds or restores, so it should be the full text, copied from a PDF. Line breaks and runs of spaces in it are collapsed to single spaces. A blank `Name` means the line shows only the code. Typing a `Name` into a comment doesn't work, since it is only for reading. The `Price` column isn't read.
- 
+The `Name` column holds the text the PDF prints after the code, for example `Wechsler Intelligence Scale for Children - Ages 6 to 16 years`. It is the description on any line the sweep adds or restores, so it should be the full text, copied from a PDF. Line breaks and runs of spaces in it are collapsed to single spaces. A blank `Name` means the line shows only the code. Typing a `Name` into a comment doesn't work, since it is only for reading. The `Price` column is not used by the Comments sweep, but the separate pricing command reads it. Prices must be valid non-negative numbers. Supported formats include `1200`, `1200.50`, `$1,200.00`, and `1,200.5`. Missing, invalid, and duplicate-code pricing entries are reported.
+
 Editing the tab needs no code change. The sweep reads it fresh each run. The tab is edited by people, so a problem in one row doesn't stop the rest:
  
 - A row whose `Code` isn't a valid service code is skipped and reported. A test with no billing code can't be listed yet.
@@ -1127,7 +1194,9 @@ Use your own Dropbox app and your own copy of the sheet while developing. Produc
 - If the PDF format changes, update the extraction logic in `app/pdf_extractor.py`.
 - If the schedule table changes, update the headers and row generation in `app/schedule_generator.py`.
 - If template placeholders change, update the replacements in `app/template_filler.py`.
-- The Services tab can be edited with no code change. Add rows and aliases there.
+- The Services tab can be edited without code changes. Add service codes, aliases, names, and prices. Each code must be unique.
+- After changing service prices or importing repeated PDFs, rerun `python -m app.update_service_prices` to preview, followed by `--live` to apply the calculated totals.
+- Live pricing, screenshot-based movement, and manual case movement coordinate through `pricing.lock`. Manual sheet edits and other processes remain outside this protection.
 - Fill the Services tab's `Name` column with the text a PDF prints after the code, copied from a real PDF, for the tests OA is likely to add. It becomes the description on lines the sweep adds.
 - If you change how test changes are applied (the markers, the refusal rules, or the wording of a flag), update the tests, "How test changes are applied", "Flags on the sheet", and `docs/manual_check_apply_test_changes.md` together.
 - Test editions change over time, and a mismatch is the first thing to check when a test isn't recognized. Trinity Tree gives the current edition of a test even when a referral lists an older one, so a PDF can show an older code than the test actually given. How newer editions should appear in the Services tab is still being decided.
