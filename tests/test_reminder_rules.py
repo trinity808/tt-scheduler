@@ -340,6 +340,21 @@ def test_every_email_names_the_case_the_exam_and_the_sender(key):
 
 
 @pytest.mark.parametrize("key", KEYS)
+def test_every_email_invites_replies_just_before_the_sign_off(key):
+    _, body = message(key)
+    assert body.endswith(
+        "\n\nReply to this email with any questions.\n\nThank you,\nTrinity Tree Psychological Services"
+    )
+    assert body.count("Reply to this email with any questions.") == 1
+
+
+@pytest.mark.parametrize("key", KEYS)
+def test_the_sign_off_is_on_two_lines(key):
+    _, body = message(key)
+    assert body.splitlines()[-2:] == ["Thank you,", "Trinity Tree Psychological Services"]
+
+
+@pytest.mark.parametrize("key", KEYS)
 def test_no_email_has_a_dash_or_asks_for_anything_about_the_patient(key):
     subject, body = message(key)
     assert "\u2014" not in subject + body and "patient" not in (subject + body).lower()
@@ -384,10 +399,17 @@ def test_day_10_moved_back_to_a_friday_never_says_today():
     assert "due on Sunday, May 17, 2026" in body
 
 
-def test_the_overdue_notice_says_it_was_due_and_copies_the_director():
+def test_the_overdue_notice_says_it_was_due_and_names_who_is_copied():
     subject, body = message(DAY_11_OVERDUE)
     assert subject.startswith("OVERDUE")
-    assert "was due on Thursday, May 14, 2026" in body and "Director is copied" in body
+    assert "was due on Thursday, May 14, 2026" in body
+    assert "Dr. Shelton and Dr. Nguyen are copied on this notice." in body
+
+
+@pytest.mark.parametrize("key", [k for k in KEYS if k != DAY_11_OVERDUE])
+def test_only_the_overdue_notice_says_anyone_is_copied(key):
+    _, body = message(key)
+    assert "copied" not in body
 
 
 def test_an_unknown_reminder_is_refused():

@@ -981,7 +981,10 @@ def check_sends(ctx):
         "only the overdue notice copies the Director, and the copy goes to the staff address",
         by_case["LC-94"].cc == [second.email] and all(by_case[i].cc == [] for i in ids if i != "LC-94"),
     )
-    check("the overdue notice says the Director is copied", "The Director is copied on this notice." in by_case["LC-94"].body)
+    check(
+        "the overdue notice says who is copied",
+        "Dr. Shelton and Dr. Nguyen are copied on this notice." in by_case["LC-94"].body,
+    )
 
     print("  -- scenario 5: the log")
     table = log_table(ctx)

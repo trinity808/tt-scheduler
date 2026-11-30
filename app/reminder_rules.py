@@ -170,6 +170,10 @@ def _when_due(send_on, due):
     return "today" if send_on == due else f"on {_long_date(due)}"
 
 
+REPLY_LINE = "Reply to this email with any questions."
+SIGN_OFF = "Thank you,\nTrinity Tree Psychological Services"
+
+
 def build_message(reminder, case_id, exam_date, send_on, provider_name=""):
     """
     (subject, body) for a reminder. The body names the case ID and dates only, never
@@ -216,11 +220,11 @@ def build_message(reminder, case_id, exam_date, send_on, provider_name=""):
         subject = f"OVERDUE: report for {case}"
         text = (
             f"The report for {case} (exam on {exam}) was due on {_long_date(due)} and "
-            "has not been submitted. The Director is copied on this notice. Please "
+            "has not been submitted. Dr. Shelton and Dr. Nguyen are copied on this notice. Please "
             "submit it as soon as possible."
         )
     else:
         raise ValueError(f"Unknown reminder: {reminder.key}")
 
-    body = f"{greeting}\n\n{text}\n\nThank you,\nTrinity Tree Psychological Services"
+    body = f"{greeting}\n\n{text}\n\n{REPLY_LINE}\n\n{SIGN_OFF}"
     return subject, body
