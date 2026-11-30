@@ -238,7 +238,7 @@ own client secret and sends as the mailbox. Nothing here is needed to preview.
 | `MICROSOFT_CLIENT_ID` | The app registration's application (client) ID |
 | `MICROSOFT_CLIENT_SECRET` | The app's client secret. Expires, see below |
 | `MICROSOFT_SENDER_EMAIL` | The mailbox the emails are sent from |
-| `STAFF_CC_EMAILS` | Copied on the Day 11 overdue notice (the Director), comma-separated |
+| `STAFF_CC_EMAILS` | Copied on the Day 11 overdue notice: Dr. Shelton and Dr. Nguyen, comma-separated. While testing, use your own addresses, and put the real ones in when going live |
 | `REMINDERS_TEST_RECIPIENT` | Where `--live --test` sends everything |
 | `REMINDERS_GO_LIVE` | `true` switches on sending to the providers. Keep it off until Dr. has approved the emails |
  
@@ -583,7 +583,7 @@ one in the `Reminders Sent` tab.
 | 5 | Midpoint check-in on the report | until the report is in |
 | 8 | Report due in 2 days | until the report is in |
 | 10 | Report due today | until the report is in |
-| 11 | Overdue notice, **director copied** | until the report is in |
+| 11 | Overdue notice, **Dr. Shelton and Dr. Nguyen copied** | until the report is in |
  
 Day 0 is the date of the exam, and deadlines are calendar days, so the report is due 10
 days after it. Everything goes to the provider. A provider who meets every deadline gets at
@@ -638,8 +638,12 @@ day. A run that finds any of these unmet refuses to start, says why before it to
 sheet, and exits with code 2. See [Microsoft Graph Setup](#microsoft-graph-setup) for the
 settings.
  
-The overdue notice must copy the Director. If `STAFF_CC_EMAILS` is empty it is listed under
+The overdue notice must copy both doctors. If `STAFF_CC_EMAILS` is empty it is listed under
 "needs attention" and not sent, and the other reminders still go.
+ 
+**Before going live, put the real addresses in `STAFF_CC_EMAILS`.** While you test, it holds your own addresses. The real run copies whatever it holds, so leaving test addresses there would send the doctors' copy to the wrong people.
+
+Every email ends with "Reply to this email with any questions." just above the sign-off. A reply goes to the sending mailbox, `support@trinitytreepsych.com`, so someone has to read it.
  
 **While it sends.** Emails go one at a time, and it signs in to Microsoft once. With nothing
 to send it doesn't sign in, and doesn't create the `Reminders Sent` tab. A row is written as
