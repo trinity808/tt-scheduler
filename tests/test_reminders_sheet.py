@@ -6,6 +6,8 @@ Run from the project root:
     python -m pytest tests/test_reminders_sheet.py -v
 """
 
+from datetime import date
+
 import pytest
 from gspread.exceptions import WorksheetNotFound
 
@@ -15,6 +17,7 @@ from app.reminders_sheet import (
     PROVIDER_EMAIL,
     SENT_HEADERS,
     SENT_TAB,
+    parse_sent_on,
     read_reminder_data,
 )
 from tests.fakes import FakeSpreadsheet, FakeWorksheet
@@ -214,7 +217,7 @@ def test_a_name_that_is_not_a_reminder_is_noted_with_its_row_and_not_counted(wri
     assert data.sent == {("111", "DAY_1")}
     assert data.notes == [
         f"Reminders Sent, row 3: '{written}' isn't a reminder name, so it is ignored. "
-        "Use one of DAY_1, DAY_3, DAY_5, DAY_8, DAY_10, DAY_11_OVERDUE."
+        "Use one of DAY_1, DAY_3, DAY_5, DAY_8, DAY_10, DAY_11_OVERDUE, OVERDUE_REPEAT."
     ]
 
 
@@ -272,3 +275,67 @@ def test_a_log_tab_with_rows_but_a_blank_header_is_still_a_damaged_header():
     book = book_with_log_tab(GoogleLikeWorksheet([[""] * 5, ["111", "DAY_5", "", "", ""]]))
     with pytest.raises(ValueError, match="The Reminders Sent tab has no"):
         read_reminder_data(book)
+
+
+# --- The dates of the overdue notices ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["2026-05-15", "5/15/2026", "05/15/2026", "5/15/26", "May 15, 2026", "May 15, 2026 ", "2026/05/15"],
+)
+def test_a_sent_on_cell_is_understood_however_it_reads_back(text):
+    assert parse_sent_on(text) == date(2026, 5, 15)
+
+
+@pytest.mark.parametrize("text", ["", "   ", "yesterday", "15/5/2026", "2026-13-01", "2026-05-15 08:30", None])
+def test_a_sent_on_cell_that_is_not_a_date_is_none(text):
+    assert parse_sent_on(text) is None
+
+
+def sent_tab(*rows, headers=("Case ID", "Reminder", "Recipient", "Sent On", "Sent At")):
+    return [list(headers)] + [list(row) for row in rows]
+
+
+def test_the_overdue_notices_are_read_with_their_dates_and_the_other_reminders_are_not():
+    book, _ = sheet(
+        sent=sent_tab(
+            ["111", "DAY_5", "Dr. Doe", "2026-05-11", "08:00:00"],
+            ["111", "DAY_11_OVERDUE", "Dr. Doe", "2026-05-15", "08:00:00"],
+            ["111", "OVERDUE_REPEAT", "Dr. Doe", "5/19/2026", "08:00:00"],
+            ["222", "day_11_overdue", "Dr. Smith", "2026-05-15", "08:00:00"],
+        )
+    )
+    data = read_reminder_data(book)
+    assert data.overdue_log == {
+        "111": [("DAY_11_OVERDUE", date(2026, 5, 15)), ("OVERDUE_REPEAT", date(2026, 5, 19))],
+        "222": [("DAY_11_OVERDUE", date(2026, 5, 15))],
+    }
+    assert ("111", "OVERDUE_REPEAT") in data.sent and ("111", "DAY_5") in data.sent
+
+
+def test_an_empty_or_unreadable_sent_on_is_kept_as_none_so_the_plan_can_say_so():
+    book, _ = sheet(
+        sent=sent_tab(
+            ["111", "DAY_11_OVERDUE", "Dr. Doe", "", ""],
+            ["222", "DAY_11_OVERDUE", "Dr. Smith", "last Friday", ""],
+        )
+    )
+    assert read_reminder_data(book).overdue_log == {
+        "111": [("DAY_11_OVERDUE", None)],
+        "222": [("DAY_11_OVERDUE", None)],
+    }
+
+
+def test_a_log_tab_without_a_sent_on_column_still_reads_but_its_overdue_notices_have_no_date():
+    book, _ = sheet(sent=sent_tab(["111", "DAY_11_OVERDUE"], headers=("Case ID", "Reminder")))
+    data = read_reminder_data(book)
+    assert data.overdue_log == {"111": [("DAY_11_OVERDUE", None)]}
+    assert ("111", "DAY_11_OVERDUE") in data.sent
+
+
+def test_a_case_with_no_overdue_notice_has_no_entry():
+    book, _ = sheet(sent=sent_tab(["111", "DAY_5", "Dr. Doe", "2026-05-11", "08:00:00"]))
+    assert read_reminder_data(book).overdue_log == {}
+    book, _ = sheet()
+    assert read_reminder_data(book).overdue_log == {}

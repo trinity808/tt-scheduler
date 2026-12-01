@@ -708,3 +708,52 @@ def test_no_address_secret_or_token_is_ever_shown_logged_or_alerted(tmp_path, ca
     seen += " ".join(a[0] + a[1] for a in alerts)
     for private in EVERYTHING_PRIVATE:
         assert private not in seen, f"{private} reached the output"
+
+
+# --- The repeat overdue notice, sent for real ---------------------------------------------
+# Case 333 (exam April 26, report due May 6) had its Day 11 notice on Thursday May 7. On Monday
+# May 11 two business days have passed (Friday, Monday), so a repeat is due.
+
+LATE_CASE = case("333", when="April 26th, 2026 08:00 AM MST", provider="Dr. Doe", email=DOE_ADDRESS)
+LATE_SENT = [("333", "DAY_11_OVERDUE", "2026-05-07")]
+
+
+def repeats_in(web):
+    return [s for s in web.sends if s["subject"] == "OVERDUE: DDS case 333 report"]
+
+
+def test_a_repeat_goes_to_the_provider_copies_the_director_and_is_logged_as_a_repeat(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    web = go(tmp_path, ["--live"], book)
+    (repeat,) = repeats_in(web)
+    assert (repeat["to"], repeat["cc"]) == (DOE_ADDRESS, [DIRECTOR])
+    assert "is now 5 days overdue." in repeat["body"]
+    assert table(book)[-1] == ["333", "OVERDUE_REPEAT", "Dr. Doe", "2026-05-11", "08:30:05"]
+    assert len(web.sends) == 3  # the Day 5 check-in, the Day 11 notice and the repeat
+
+
+def test_running_again_the_same_day_does_not_repeat_the_repeat(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    go(tmp_path, ["--live"], book)
+    again = go(tmp_path, ["--live"], book)
+    assert again.sends == []
+
+
+def test_the_repeat_comes_again_two_business_days_after_the_one_just_logged(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    go(tmp_path, ["--live"], book)
+    tuesday = datetime(2026, 5, 12, 15, 30, 5, tzinfo=timezone.utc)
+    wednesday = datetime(2026, 5, 13, 15, 30, 5, tzinfo=timezone.utc)
+    assert repeats_in(go(tmp_path, ["--live"], book, now=tuesday)) == []
+    (second,) = repeats_in(go(tmp_path, ["--live"], book, now=wednesday))
+    assert second["to"] == DOE_ADDRESS
+    assert [row[1] for row in table(book) if row[0] == "333"] == ["DAY_11_OVERDUE", "OVERDUE_REPEAT", "OVERDUE_REPEAT"]
+
+
+def test_a_test_run_sends_the_repeat_to_the_test_address_and_logs_nothing(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    before = table(book)
+    web = go(tmp_path, TEST_RUN, book)
+    (repeat,) = [s for s in web.sends if s["subject"].endswith("DDS case 333 report")]
+    assert repeat["to"] == TESTER and repeat["cc"] == [] and repeat["subject"].startswith("[TEST] ")
+    assert table(book) == before

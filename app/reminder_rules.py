@@ -16,6 +16,15 @@ Every reminder goes to the provider. Reminders stop once the item is complete:
 once materials are uploaded (Day 1 and 3), and once the report is submitted
 (everything else). A provider who meets every deadline gets at most four.
 
+After the Day 11 notice. If the report still isn't in, a repeat overdue notice goes
+out every N business days (Monday to Friday; N is 2 unless the settings say otherwise),
+also copied to the directors, until the case is finished or the settings' limit on
+repeats is reached. Unlike the schedule above, repeats are counted from the date the
+last overdue notice was logged as sent, not from the exam. So a day when the command
+didn't run only delays the next one, and a case with no Day 11 notice in the log never
+gets repeats, which keeps a first run from emailing every old open case. Holidays are
+not special: they count as business days, as they do for the schedule above.
+
 Weekends. Nothing goes out on a Saturday or Sunday. A reminder that falls on one
 is moved, in the direction that keeps it useful:
   - Day 8 and Day 10 warn before a deadline, so they move back to the Friday
@@ -54,6 +63,7 @@ DAY_5 = "DAY_5"
 DAY_8 = "DAY_8"
 DAY_10 = "DAY_10"
 DAY_11_OVERDUE = "DAY_11_OVERDUE"
+OVERDUE_REPEAT = "OVERDUE_REPEAT"
 
 REPORT_DAYS = 10  # the report is due this many calendar days after the exam
 
@@ -79,7 +89,13 @@ SCHEDULE = (
     Reminder(DAY_11_OVERDUE, 11, "Day 11 overdue notice", FORWARD, cc_director=True),
 )
 
+# The repeat overdue notice isn't in SCHEDULE: it follows the last notice, not the exam date.
+REPEAT_REMINDER = Reminder(OVERDUE_REPEAT, 0, "Repeat overdue notice", FORWARD, cc_director=True)
+OVERDUE_KEYS = (DAY_11_OVERDUE, OVERDUE_REPEAT)  # the log rows that make up the overdue series
+REPEAT_EVERY_DEFAULT = 2  # business days between overdue notices
+
 BY_KEY = {reminder.key: reminder for reminder in SCHEDULE}
+BY_KEY[OVERDUE_REPEAT] = REPEAT_REMINDER
 
 MATERIALS_UNKNOWN = "materials status isn't tracked yet, so it isn't sent"
 
@@ -114,11 +130,23 @@ def send_date(exam_date, reminder):
     return due + timedelta(days=7 - weekday)
 
 
+def business_days_between(start, end):
+    """The weekdays after `start`, up to and including `end`. 0 if `end` isn't after `start`."""
+    count = 0
+    day = start
+    while day < end:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            count += 1
+    return count
+
+
 @dataclass(frozen=True)
 class Decision:
     send: Reminder = None          # what to send today, if anything
     already_sent: Reminder = None  # what would have gone today, but already did
     unsent: tuple = ()             # (Reminder, reason) due today that won't go, worth saying
+    problem: str = ""              # something a person must fix before a repeat can be judged
 
 
 def _still_needed(reminder, report_submitted, materials_uploaded):
@@ -132,8 +160,39 @@ def _still_needed(reminder, report_submitted, materials_uploaded):
     return True
 
 
+def _repeat_decision(today, overdue_log, every, limit):
+    """
+    Whether a repeat overdue notice is due today. `overdue_log` is [(key, date or None)] for
+    every overdue notice logged as sent for the case, the date being None when the log's
+    Sent On cell is empty or isn't a date. Without a logged notice there is nothing to repeat.
+    """
+    if not overdue_log or today.weekday() >= 5:
+        return Decision()
+    dates = [on for _, on in overdue_log]
+    if any(on is None for on in dates):
+        return Decision(
+            problem=(
+                "can't tell when its last overdue notice was sent (a Sent On cell for it in the "
+                "Reminders Sent tab is empty or isn't a date), so no repeat notice is sent"
+            )
+        )
+    repeats = sum(1 for key, _ in overdue_log if key == OVERDUE_REPEAT)
+    if limit is not None and repeats >= limit:
+        return Decision()
+    if business_days_between(max(dates), today) >= every:
+        return Decision(send=REPEAT_REMINDER)
+    return Decision()
+
+
 def decide_reminders(
-    exam_date, today, report_submitted=False, materials_uploaded=None, already_sent=()
+    exam_date,
+    today,
+    report_submitted=False,
+    materials_uploaded=None,
+    already_sent=(),
+    overdue_log=(),
+    repeat_every=REPEAT_EVERY_DEFAULT,
+    repeat_limit=None,
 ):
     """What to send for one case today. See the module docstring for the rules."""
     due_today = [r for r in SCHEDULE if send_date(exam_date, r) == today]
@@ -147,7 +206,10 @@ def decide_reminders(
             eligible.append(reminder)
 
     if not eligible:
-        return Decision(unsent=tuple(unsent))
+        if report_submitted:
+            return Decision(unsent=tuple(unsent))
+        repeat = _repeat_decision(today, overdue_log, repeat_every, repeat_limit)
+        return Decision(send=repeat.send, problem=repeat.problem, unsent=tuple(unsent))
 
     chosen = max(eligible, key=lambda r: r.day)
     for reminder in eligible:
@@ -221,7 +283,7 @@ def build_message(reminder, case_id, exam_date, send_on, provider_name=""):
     elif reminder.key in (DAY_8, DAY_10):
         subject = f"{case}: report due {_subject_when(due, send_on)}"
         text = f"The report for {case} (exam {exam}) is due {_due_phrase(due, send_on)}."
-    elif reminder.key == DAY_11_OVERDUE:
+    elif reminder.key in OVERDUE_KEYS:
         subject = f"OVERDUE: {case} report"
         text = (
             f"The report for {case} (exam {exam}) was due on {_short_date(due)} and is now "

@@ -23,10 +23,13 @@ from app.reminder_rules import (
     DAY_10,
     DAY_11_OVERDUE,
     MATERIALS_UNKNOWN,
+    OVERDUE_REPEAT,
+    REPEAT_REMINDER,
     SCHEDULE,
     Reminder,
     arizona_today,
     build_message,
+    business_days_between,
     decide_reminders,
     due_date,
     report_due_date,
@@ -474,3 +477,121 @@ def test_only_the_overdue_notice_says_anyone_is_copied(key):
 def test_an_unknown_reminder_is_refused():
     with pytest.raises(ValueError, match="Unknown reminder"):
         build_message(Reminder("DAY_99", 99, "x", "back"), "1", d(4), d(5), "")
+
+
+# --- Business days, and the repeat overdue notice --------------------------------------
+# Exam Monday May 4: the Day 11 notice goes out Friday May 15, for a report due Thursday May 14.
+
+
+@pytest.mark.parametrize(
+    "start, end, expected",
+    [
+        (d(11), d(12), 1),  # Monday to Tuesday
+        (d(15), d(18), 1),  # Friday to Monday: the weekend isn't counted
+        (d(15), d(19), 2),  # Friday to Tuesday
+        (d(16), d(18), 1),  # Saturday to Monday: only Monday
+        (d(11), d(18), 5),  # a whole week
+        (d(11), d(11), 0),  # the same day
+        (d(12), d(11), 0),  # backwards
+        (d(15), d(17), 0),  # Friday to Sunday: nothing after Friday is a business day yet
+    ],
+)
+def test_business_days_between_skips_weekends(start, end, expected):
+    assert business_days_between(start, end) == expected
+
+
+def overdue(today, log, **kwargs):
+    return decide_reminders(d(4), today, overdue_log=log, **kwargs)
+
+
+FIRST = [(DAY_11_OVERDUE, d(15))]  # the Day 11 notice went out Friday May 15
+
+
+def test_the_repeat_is_its_own_reminder_that_copies_the_directors_and_is_not_in_the_schedule():
+    assert BY_KEY[OVERDUE_REPEAT] is REPEAT_REMINDER and REPEAT_REMINDER.cc_director
+    assert REPEAT_REMINDER not in SCHEDULE
+
+
+def test_nothing_repeats_until_two_business_days_after_the_last_notice():
+    assert overdue(d(18), FIRST).send is None  # Monday: one business day since Friday
+    assert overdue(d(19), FIRST).send is REPEAT_REMINDER  # Tuesday: two
+
+
+def test_a_day_the_command_did_not_run_only_delays_the_next_notice_and_sends_one():
+    # Nothing ran on Tuesday May 19. Wednesday sends one notice, not two.
+    assert overdue(d(20), FIRST).send is REPEAT_REMINDER
+
+
+def test_the_next_repeat_counts_from_the_last_one_logged_not_from_day_11():
+    log = FIRST + [(OVERDUE_REPEAT, d(19))]
+    assert overdue(d(20), log).send is None
+    assert overdue(d(21), log).send is REPEAT_REMINDER
+
+
+def test_a_friday_notice_is_followed_on_tuesday():
+    log = FIRST + [(OVERDUE_REPEAT, d(22))]  # Friday May 22
+    assert overdue(d(25), log).send is None  # Monday
+    assert overdue(d(26), log).send is REPEAT_REMINDER  # Tuesday
+
+
+@pytest.mark.parametrize("today", [d(23), d(24)])
+def test_nothing_repeats_on_a_weekend(today):
+    log = [(DAY_11_OVERDUE, d(15)), (OVERDUE_REPEAT, d(19))]
+    assert overdue(today, log).send is None
+
+
+def test_a_notice_logged_today_is_not_repeated_today():
+    assert overdue(d(19), FIRST + [(OVERDUE_REPEAT, d(19))]).send is None
+
+
+def test_the_day_11_notice_is_not_followed_by_a_repeat_on_the_same_day():
+    decision = overdue(d(15), FIRST, already_sent=(DAY_11_OVERDUE,))
+    assert decision.already_sent.key == DAY_11_OVERDUE and decision.send is None
+
+
+def test_without_a_logged_overdue_notice_there_is_never_a_repeat():
+    # A case that is long overdue but never had Day 11 sent, such as one that was open
+    # before reminders started, must not suddenly be emailed with the directors copied.
+    for today in (d(18), d(19), d(26)):
+        assert overdue(today, ()).send is None and overdue(today, ()).problem == ""
+
+
+def test_a_finished_case_gets_no_repeat():
+    assert overdue(d(19), FIRST, report_submitted=True).send is None
+
+
+@pytest.mark.parametrize("every, first_day", [(1, 18), (2, 19), (3, 20), (5, 22)])
+def test_the_interval_is_a_setting(every, first_day):
+    assert overdue(d(first_day - 1), FIRST, repeat_every=every).send is None
+    assert overdue(d(first_day), FIRST, repeat_every=every).send is REPEAT_REMINDER
+
+
+def test_a_limit_on_repeats_stops_them_but_not_the_first_notice():
+    log = FIRST + [(OVERDUE_REPEAT, d(19))]
+    assert overdue(d(21), log, repeat_limit=2).send is REPEAT_REMINDER
+    assert overdue(d(21), log, repeat_limit=1).send is None
+    assert overdue(d(19), FIRST, repeat_limit=0).send is None
+
+
+def test_no_limit_means_repeats_go_on():
+    log = FIRST + [(OVERDUE_REPEAT, d(19 + 2 * n)) for n in range(1, 6) if d(19 + 2 * n).weekday() < 5]
+    assert overdue(d(29, month=6), log).send is REPEAT_REMINDER
+
+
+def test_a_logged_notice_with_no_readable_date_is_a_problem_not_a_guess():
+    for log in ([(DAY_11_OVERDUE, None)], FIRST + [(OVERDUE_REPEAT, None)]):
+        decision = overdue(d(19), log)
+        assert decision.send is None and "can't tell when its last overdue notice was sent" in decision.problem
+
+
+def test_a_schedule_reminder_due_today_comes_before_any_repeat_logic():
+    # Day 5 for exam Monday May 4 is due Monday May 11. A (nonsensical) overdue entry is ignored.
+    assert overdue(d(11), FIRST).send.key == DAY_5
+
+
+def test_the_repeat_says_how_many_days_overdue_it_is():
+    subject, body = build_message(REPEAT_REMINDER, "15419897", d(4), d(19), "Dr. Doe")  # due May 14
+    assert subject == "OVERDUE: DDS case 15419897 report"
+    assert "(exam Monday, May 4) was due on Thursday, May 14 and is now 5 days overdue." in body
+    assert "Dr. Shelton and Dr. Nguyen are copied on this notice." in body
+    assert body.endswith(TAIL)

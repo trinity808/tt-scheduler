@@ -31,10 +31,11 @@ kept out of repr() so it can't end up in a log line or a failed test's output.
 """
 
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from gspread.exceptions import WorksheetNotFound
 
-from app.reminder_rules import BY_KEY
+from app.reminder_rules import BY_KEY, OVERDUE_KEYS
 
 
 ONGOING_TAB = "Ongoing"
@@ -48,6 +49,11 @@ PROVIDER_EMAIL = "Provider Email"   # the same header the sweep fills (contacts_
 SENT_REMINDER = "Reminder"
 
 SENT_HEADERS = [CASE_ID, SENT_REMINDER, "Recipient", "Sent On", "Sent At"]
+SENT_ON = SENT_HEADERS[3]
+
+# How a Sent On cell may read back. The log writes 2026-11-30, and Google Sheets may show
+# a date it recognised in its own style, so both are understood.
+SENT_ON_FORMATS = ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%B %d, %Y", "%b %d, %Y", "%Y/%m/%d")
 
 
 @dataclass
@@ -64,6 +70,7 @@ class ReminderData:
     cases: list = field(default_factory=list)       # open cases, in sheet order
     finished_ids: set = field(default_factory=set)  # Case IDs in the Finished tab
     sent: set = field(default_factory=set)          # (Case ID, reminder key) already sent
+    overdue_log: dict = field(default_factory=dict)  # Case ID -> [(key, date or None)], overdue notices sent
     log_found: bool = True                          # False if there is no Reminders Sent tab
     notes: list = field(default_factory=list)       # things worth saying about the sheet itself
 
@@ -100,6 +107,17 @@ def tab_is_blank(rows):
     empty cells. All of those are blank. A tab with a blank first row but data below it is not.
     """
     return not any(str(cell).strip() for row in rows for cell in row)
+
+
+def parse_sent_on(text):
+    """The date in a Sent On cell, or None if it is empty or isn't a date."""
+    text = (text or "").strip()
+    for pattern in SENT_ON_FORMATS:
+        try:
+            return datetime.strptime(text, pattern).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _read_ongoing(worksheet, data):
@@ -166,6 +184,7 @@ def _read_sent(spreadsheet, data):
         "so the reminders can't tell what was already sent. Row 1 of the tab needs "
         "the headers Case ID and Reminder",
     )
+    sent_on_index = _find_columns(rows[0], [SENT_ON]).get(SENT_ON)
     for row_number, row in enumerate(rows[1:], start=2):
         case_id = _cell(row, columns[CASE_ID])
         written = _cell(row, columns[SENT_REMINDER])
@@ -180,6 +199,11 @@ def _read_sent(spreadsheet, data):
             )
             continue
         data.sent.add((case_id, key))
+        if key in OVERDUE_KEYS:
+            # Repeat notices are counted from the date of the last one, so the date is kept.
+            data.overdue_log.setdefault(case_id, []).append(
+                (key, parse_sent_on(_cell(row, sent_on_index)))
+            )
 
 
 def read_reminder_data(spreadsheet):
