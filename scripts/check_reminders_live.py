@@ -40,9 +40,11 @@ three groups:
              and logging nothing, and the lock; sends about six test emails
   failures   scenarios 7 and 8: a wrong sender and a wrong secret, which Microsoft
              refuses, then a run that sends what failed; sends three real (unmarked) emails
-  sends      scenarios 1, 2, 4 and 5: a real send to four cases, where each goes, that a
+  sends      scenarios 1, 2, 4, 5 and 12: a real send to four cases, where each goes, that a
              psychometrist's address is never used, the Director copy, the log rows, a
-             rerun that sends nothing, and a case added afterwards; sends five real emails
+             rerun that sends nothing, and a case added afterwards; then the repeat overdue
+             notice, counted from a date typed into the log, and the same count a day and
+             two days later; sends seven real emails
 
 After any group that sends, the script lists what each test inbox should hold.
 
@@ -86,9 +88,13 @@ from app.reminder_rules import (
     DAY_8,
     DAY_10,
     DAY_11_OVERDUE,
+    OVERDUE_REPEAT,
+    REPEAT_EVERY_DEFAULT,
     arizona_now,
     arizona_today,
+    business_days_between,
     decide_reminders,
+    report_due_date,
 )
 from app.reminders import main as reminders_main
 from app.reminders_sheet import (
@@ -100,6 +106,7 @@ from app.reminders_sheet import (
     PROVIDER_EMAIL,
     SENT_HEADERS,
     SENT_TAB,
+    parse_sent_on,
 )
 
 
@@ -909,7 +916,7 @@ def check_failures(ctx):
     check_wrong_secret(ctx)
 
 
-# --- Group "sends": scenarios 1, 2, 4 and 5, a real send to several cases ----------
+# --- Group "sends": scenarios 1, 2, 4, 5 and 12, real sends --------------------------
 
 
 def arizona_clock(ctx):
@@ -1027,6 +1034,150 @@ def check_sends(ctx):
     check("and the log now has five rows", len(now_rows) == 5 and ("LC-95", "DAY_8") in [(r[0], r[1]) for r in now_rows], f"{now_rows}")
 
 
+# --- Scenario 12: the repeat overdue notice ------------------------------------
+
+
+def business_days_before(today, count):
+    """The weekday that is `count` business days before `today`, a weekday."""
+    day = today
+    while day.weekday() >= 5 or business_days_between(day, today) != count:
+        day -= timedelta(days=1)
+    return day
+
+
+def weekday_after(today, count):
+    """The weekday that is `count` business days after `today`."""
+    day = today
+    while day.weekday() >= 5 or business_days_between(today, day) != count:
+        day += timedelta(days=1)
+    return day
+
+
+def sent_row(case_id, reminder_key, person, on):
+    """A Reminders Sent row, as the app writes one. `on` is the Sent On date, or None to leave it empty."""
+    values = {
+        SENT_HEADERS[0]: case_id,
+        SENT_HEADERS[1]: reminder_key,
+        SENT_HEADERS[2]: person.typed,
+        SENT_HEADERS[3]: f"{on:%Y-%m-%d}" if on else "",
+        SENT_HEADERS[4]: "08:00:00",
+    }
+    return [values[header] for header in SENT_HEADERS]
+
+
+def type_into_log(stand_in, row_number, header, text):
+    """Types `text` into a log cell the way a person does, so Google reads it as a date if it looks like one."""
+    column = SENT_HEADERS.index(header) + 1
+    cell = rowcol_to_a1(row_number, column)
+    stand_in.worksheet(SENT_TAB).update(range_name=f"{cell}:{cell}", values=[[text]], raw=False)
+
+
+def check_repeat(ctx):
+    print("  -- scenario 12: the repeat overdue notice, counted from the date in the log")
+    first, second = ctx.first, ctx.second
+    every = REPEAT_EVERY_DEFAULT
+    seed = business_days_before(ctx.today, every)
+    exam = seed - timedelta(days=11)       # a Day 11 notice that went out on the seed date
+    cases = [
+        CheckCase("LC-96", OVERDUE_REPEAT, exam, first.typed, first.email),
+        CheckCase("LC-97", OVERDUE_REPEAT, exam, second.typed, second.email),
+    ]
+    table = [
+        list(SENT_HEADERS),
+        sent_row("LC-96", DAY_11_OVERDUE, first, seed),
+        sent_row("LC-97", DAY_11_OVERDUE, second, None),
+    ]
+    stand_in = scratch(ctx, cases, sent_table=table)
+
+    # A person typing a date into the log is how a real sheet gets one in a form of Google's choosing.
+    type_into_log(stand_in, 2, SENT_HEADERS[3], f"{seed:%Y-%m-%d}")
+    typed = (log_table(ctx) or [[], [], []])[1][3]
+    note(f"the date typed as {seed:%Y-%m-%d} reads back from Google as '{typed}'")
+    check("a date typed into the log reads back as the same date", parse_sent_on(typed) == seed, f"read back '{typed}'")
+
+    print("  -- scenario 12: two business days after the last notice, a repeat goes out")
+    start, tokens = len(ctx.outbox.sent), ctx.outbox.tokens
+    outcome = run_reminders(stand_in, ["--live"], ctx.env, ctx.post, ctx.work, ctx.now)
+    show(outcome.output)
+    report = outcome.output
+    sent = emails_since(ctx, start)
+    check(
+        "the run ended normally and sent one repeat notice",
+        outcome.exit_code == 0 and outcome.error is None and "Sent (1):" in report and len(sent) == 1 and case_of(sent[0], ["LC-96", "LC-97"]) == "LC-96",
+        f"{outcome.exit_code} {outcome.error!r}",
+    )
+    email = sent[0] if sent else None
+    check(
+        "it is the overdue notice, to the provider, copying the Director",
+        email is not None and email.subject == "OVERDUE: DDS case LC-96 report" and [a.casefold() for a in email.to] == [first.email.casefold()] and email.cc == [second.email],
+        f"{email and email.subject}",
+    )
+    days_over = (ctx.today - report_due_date(exam)).days
+    check(
+        "it says how many days overdue the report is, counted to today",
+        email is not None and f"is now {days_over} days overdue" in email.body,
+        f"{email and email.body[:300]!r}",
+    )
+    check(
+        "the case whose last notice has no date is reported, and nothing was sent for it",
+        "Needs attention (1):" in report and "Case LC-97:" in report and "can't tell when its last overdue notice was sent" in report,
+        report[:500],
+    )
+    rows = (log_table(ctx) or [])[1:]
+    repeats = [r for r in rows if len(r) > 1 and r[1] == OVERDUE_REPEAT]
+    check("the log holds one repeat row, for LC-96, with the provider's name", [(r[0], r[2]) for r in repeats] == [("LC-96", first.typed)], f"{rows}")
+    check(
+        "its Sent On reads back from Google as today's date",
+        len(repeats) == 1 and parse_sent_on(repeats[0][3]) == ctx.today,
+        f"{repeats}",
+    )
+
+    print("  -- scenario 12: the same day, and one business day later, send nothing")
+    start, tokens = len(ctx.outbox.sent), ctx.outbox.tokens
+    outcome = run_reminders(stand_in, ["--live"], ctx.env, ctx.post, ctx.work, ctx.now)
+    show(outcome.output)
+    check(
+        "a rerun the same day sends nothing",
+        outcome.exit_code == 0 and "Sent: nothing today." in outcome.output and nothing_went_out(ctx, start, tokens),
+        outcome.output[:300],
+    )
+    clock = ctx.now or datetime.now(timezone.utc)
+    next_day = weekday_after(ctx.today, 1)
+    outcome = run_reminders(stand_in, ["--live"], ctx.env, ctx.post, ctx.work, clock + timedelta(days=(next_day - ctx.today).days))
+    show(outcome.output)
+    check(
+        "one business day later still sends nothing, because the count starts again at the repeat",
+        outcome.exit_code == 0 and "Sent: nothing today." in outcome.output and nothing_went_out(ctx, start, tokens),
+        outcome.output[:300],
+    )
+    check("and the log is unchanged", (log_table(ctx) or [])[1:] == rows)
+
+    print("  -- scenario 12: two business days after the repeat, the next one goes out")
+    later = weekday_after(ctx.today, every)
+    outcome = run_reminders(stand_in, ["--live"], ctx.env, ctx.post, ctx.work, clock + timedelta(days=(later - ctx.today).days))
+    show(outcome.output)
+    again = emails_since(ctx, start)
+    check(
+        "the next notice goes out, counted from the date the first repeat logged",
+        outcome.exit_code == 0 and "Sent (1):" in outcome.output and len(again) == 1 and case_of(again[0], ["LC-96", "LC-97"]) == "LC-96",
+        outcome.output[:300],
+    )
+    later_rows = (log_table(ctx) or [])[1:]
+    later_repeats = [r for r in later_rows if len(r) > 1 and r[1] == OVERDUE_REPEAT]
+    check(
+        "the log now holds two repeat rows, the second dated that day",
+        len(later_repeats) == 2 and parse_sent_on(later_repeats[1][3]) == later,
+        f"{later_rows}",
+    )
+    check("the lock was given back", not os.path.exists(os.path.join(ctx.work, "reminders.lock")))
+
+
+def check_sends_group(ctx):
+    check_sends(ctx)
+    print()
+    check_repeat(ctx)
+
+
 def inbox_summary(outbox, people):
     """
     What to look for in the inboxes after the run: for each test address, the emails Microsoft
@@ -1054,7 +1205,7 @@ GROUPS = [
     ("quiet", (3, 9, 11), False, check_quiet),
     ("test-mode", (6, 10), True, check_test_mode),
     ("failures", (7, 8), True, check_failures),
-    ("sends", (1, 2, 4, 5), True, check_sends),
+    ("sends", (1, 2, 4, 5, 12), True, check_sends_group),
 ]
 
 
