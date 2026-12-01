@@ -286,6 +286,8 @@ Settings are split in two, by one rule: anything that is the same for everyone l
   "adult_age_cutoff": 18,
   "max_files_per_run": 200,
   "sweep_lock_stale_minutes": 15,
+  "reminders_overdue_every_business_days": 2,
+  "reminders_overdue_max_repeats": null,
   "adult_template_path": "templates/adult_report_template.docx",
   "child_template_path": "templates/child_report_template.docx",
   "generated_docs_folder": "reports",
@@ -304,6 +306,8 @@ Settings:
 - `max_files_per_run`: maximum number of PDFs to process in one scheduler run.
 - `sweep_lock_stale_minutes`: how old, in minutes, a sweep's lock must be before the next live sweep assumes its owner died and takes it over. 15 if missing. Must be a positive number, or 15 is used and a warning is logged. See [Running the sweep](#running-the-sweep).
 - `reminders_lock_stale_minutes`: the same, for the reminders' own `reminders.lock`: how old, in minutes, that lock must be before the next live reminders run assumes its owner died and takes it over. Optional, and not in the file by default. 15 if missing. Must be a positive number, or 15 is used and a warning is logged. See [Reminders](#reminders-who-is-emailed-today).
+- `reminders_overdue_every_business_days`: how many business days (Monday to Friday) pass between overdue notices after the Day 11 one. 2 if missing. Must be a whole number, 1 or more, or 2 is used and a warning is logged. See [Reminders](#reminders-who-is-emailed-today).
+- `reminders_overdue_max_repeats`: the most repeat overdue notices sent after the Day 11 one. `null` (or missing) means no limit, so they go on until the case is finished. 0 means no repeats. Must be a whole number, 0 or more, or `null`, or there is no limit and a warning is logged.
 - `adult_template_path`: path to the adult DOCX template.
 - `child_template_path`: path to the child DOCX template.
 - `generated_docs_folder`: local folder for filled report documents.
@@ -584,6 +588,7 @@ one in the `Reminders Sent` tab.
 | 8 | Report due in 2 days | until the report is in |
 | 10 | Report due today | until the report is in |
 | 11 | Overdue notice, **Dr. Shelton and Dr. Nguyen copied** | until the report is in |
+| after 11 | Repeat overdue notice, **directors copied**, every 2 business days | until the report is in |
  
 Day 0 is the date of the exam, and deadlines are calendar days, so the report is due 10
 days after it. Everything goes to the provider. A provider who meets every deadline gets at
@@ -594,6 +599,10 @@ deadline, so on a weekend they go out the Friday before, and say the due date in
 "today". Days 1, 3, 5 and 11 follow something that has already happened, so on a weekend they
 go out the Monday after (Day 11 can't go earlier: nothing is overdue yet). If two reminders
 land on one day, only the later one goes.
+
+**After Day 11.** If the report still isn't in, a repeat overdue notice goes out every 2 business days (Monday to Friday), copied to the same addresses as the Day 11 notice, until the case is finished. Each says how many days overdue it is. Two settings in `config/settings.json` change this without touching the code: `reminders_overdue_every_business_days` and `reminders_overdue_max_repeats` (see Configuration), and a change applies the next time the command runs.
+ 
+Unlike the schedule above, repeats are counted from the **date the last overdue notice was logged as sent** in the `Reminders Sent` tab, not from the exam. So a day with no run only delays the next one, and it sends one notice, not several. A case with no overdue notice in the log never gets repeats, which keeps the first live run from emailing every old open case. Holidays count as business days, as they do everywhere in the schedule.
  
 **What it needs on the sheet**
  
@@ -604,8 +613,7 @@ land on one day, only the later one goes.
 - A `Reminders Sent` tab. The command creates it the first time it sends, with the columns
   `Case ID`, `Reminder` (such as `DAY_5`), `Recipient` (the provider's name, never an
   address), `Sent On` and `Sent At` (Arizona time). A reminder listed there counts as already
-  sent, so a second run the same day sends nothing new. A row added by hand only needs `Case
-  ID` and `Reminder`. Without the tab, nothing counts as sent.
+  sent, so a second run the same day sends nothing new. A row added by hand needs `Case ID` and `Reminder`, and for an overdue notice (`DAY_11_OVERDUE` or `OVERDUE_REPEAT`) also `Sent On`, because the next repeat is counted from it. `Sent On` can be written `2026-05-15` or `5/15/2026`. If the date of the last overdue notice is empty or can't be read, the case is listed under needs attention and no repeat is sent until it is fixed.
  
 **Run it after the sweep and the screenshot matcher**, in this order, since the reminders
 use what they leave on the sheet: the sweep fills each case's `Provider Email`, and the
@@ -1377,7 +1385,9 @@ Use your own Dropbox app and your own copy of the sheet while developing. Produc
   hand, or the next run sends that reminder again.
 - Microsoft accepting an email isn't proof it arrived. Bounces and undelivered emails aren't detected.
 - The Microsoft client secret expires (10 November 2028, see Microsoft Graph Setup), and Mail.Send isn't yet limited to the one mailbox.
-- Each reminder goes out on its own day only. Runs are manual, so a day with no run loses that day's reminder, and the report doesn't yet say what was missed.
+- Days 1 to 11 each go out on their own day only. Runs are manual, so a day with no run loses that day's reminder, and the report doesn't yet say what was missed. The repeat overdue notices are the exception: they follow the last one sent, so a missed day only delays them.
+- Holidays count as business days, both for the schedule and for the repeat overdue notices. Dr. hasn't said whether a holiday should be skipped.
+- Repeat overdue notices go on until the case is moved to Finished, unless `reminders_overdue_max_repeats` is set. A finished report whose screenshot hasn't been matched keeps being chased.
 - The Day 3 reminder is never sent: it goes only if materials aren't uploaded, and nothing tracks that yet. It is listed in the report as held back. Day 1 is sent regardless.
 - "The report is in" means the case is in Finished. A report that has been submitted but whose screenshot hasn't been matched yet looks unsubmitted, so that provider is still reminded.
 - Only providers are reminded (phase 1). A case where a practicum student took part is reminded through the provider named on the case.
