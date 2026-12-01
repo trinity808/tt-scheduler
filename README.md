@@ -646,6 +646,11 @@ Case 15419898:
 Flagged cases: 15419898
 ```
 
+- It describes what **this run** changed, compared with the cell as it was, not what the cell says now. A case that was already current says `Tests: already up to date, no change`.
+- `Original tests saved from the sheet` means nothing was stored for that case, so its clean cell was taken as the original (see [Stored original tests](#stored-original-tests)).
+- A preview opens with `DRY RUN: nothing was written to the sheet.`, uses "would be" throughout, skips the note on the Services tab and says so, and ends with the command that applies it.
+Every run, previews included, is also written to `logs/sweep.log`, labeled with its mode, so what a scheduled run did can be read afterwards. See [Logs and Alerts](#logs-and-alerts).
+
 ### Updating case prices
 
 The pricing command recalculates the `Price` column for cases in `Ongoing` using the service prices configured in the `Services` tab.
@@ -709,11 +714,6 @@ Results are written to:
 
 A repeated PDF currently refreshes Price from the PDF. This may overwrite a previously calculated service total. Rerun the pricing command after such imports until Price-preservation behavior is implemented.
  
-- It describes what **this run** changed, compared with the cell as it was, not what the cell says now. A case that was already current says `Tests: already up to date, no change`.
-- `Original tests saved from the sheet` means nothing was stored for that case, so its clean cell was taken as the original (see [Stored original tests](#stored-original-tests)).
-- A preview opens with `DRY RUN: nothing was written to the sheet.`, uses "would be" throughout, skips the note on the Services tab and says so, and ends with the command that applies it.
-Every run, previews included, is also written to `logs/sweep.log`, labeled with its mode, so what a scheduled run did can be read afterwards. See [Logs and Alerts](#logs-and-alerts).
-
 ### How test changes are applied
  
 For people maintaining the code. The rules are in three modules that work on plain data and are tested without Google Sheets, and the sweep wires them to the sheet:
@@ -909,7 +909,7 @@ It is the screenshot's last-modified time on Dropbox, not the time the move ran,
 
 - It only handles 2026: a case scheduled in any other year is skipped, because the year is written into the code and `DROPBOX_YEAR_FOLDER` points at a single year's folder. Cases outlive their year (a December exam can be submitted in January), so both years' folders will need to be reachable at once. How to do that depends on what the app can see in production, and is still to be decided. Today the app is shared only the `2026` folder, because storage space limited what could be shared.
 - Skipped cases are reported only on the console. A case with a misspelled provider or folder name just stays in Ongoing.
-- - claimant name conversion has automated unit tests, but matching against actual Dropbox folders is not covered by automated tests; use the dry-run preview to verify folder matches
+- Claimant name conversion has automated unit tests, but matching against actual Dropbox folders is not covered by automated tests; use the dry-run preview to verify folder matches.
 - A move that finds the case already in Finished with different values, or in Finished more than once, refuses with an error and changes nothing. The matcher doesn't catch that error per case, so a refusal ends the whole run, and the cases after it are not moved until the Finished row is fixed. A clean retry after an interruption no longer adds a duplicate row.
 - Any image file in the claimant's folder counts as a submission, and its name isn't checked, because screenshot names vary by device. In practice the folder holds only the screenshot, so several images should be rare. If there are several, it picks the first by file path in alphabetical order, which is arbitrary, so Date Completed could come from any of them. Treating several images as ambiguous, as it does for several matching folders, is a possible change.
 
@@ -1202,7 +1202,7 @@ Use your own Dropbox app and your own copy of the sheet while developing. Produc
 - Test editions change over time, and a mismatch is the first thing to check when a test isn't recognized. Trinity Tree gives the current edition of a test even when a referral lists an older one, so a PDF can show an older code than the test actually given. How newer editions should appear in the Services tab is still being decided.
 - The sheet layout is a draft. Check [Tabs and columns](#tabs-and-columns) before renaming a header.
 - A new command that logs should give `setup_logging` its own file names, as the sweep does. Two processes must not write to one rotating file.
-- `app/run_lock.py` is a general lock with a stale limit, and the sweep is its first user. The DOCX pipeline's `scheduler.lock` could use it instead (see Known gaps), but `main.py` is shared, so propose that on its own.
+- `app/run_lock.py` provides locking for the Comments sweep and the shared `pricing.lock` used by live pricing, screenshot-based moves, and manual case moves. The DOCX pipeline continues to use its own `scheduler.lock`.
 
 **Known gaps**
  
