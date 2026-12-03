@@ -120,6 +120,26 @@ def test_the_overdue_notice_copies_the_director_and_the_others_do_not():
     assert copies == {address("111"): (), address("222"): (DIRECTOR,)}
 
 
+def test_a_provider_who_is_also_a_copied_doctor_is_not_copied_on_their_own_email():
+    events = Events()
+    own = address("222")
+    run(plan_of(case("222", exam="April 30th, 2026")), events, cc_emails=[own.upper(), DIRECTOR])
+    assert events.events[0][1] == own and events.events[0][4] == (DIRECTOR,)
+
+
+def test_each_copied_address_is_listed_once_however_it_is_written():
+    events = Events()
+    run(plan_of(case("222", exam="April 30th, 2026")), events, cc_emails=[DIRECTOR, DIRECTOR.upper(), f" {DIRECTOR} "])
+    assert events.events[0][4] == (DIRECTOR,)
+
+
+def test_a_provider_who_is_the_only_copied_address_still_gets_the_notice_with_no_copy():
+    events = Events()
+    result = run(plan_of(case("222", exam="April 30th, 2026")), events, cc_emails=[address("222")])
+    assert result.failed == [] and [p.case.case_id for p in result.sent] == ["222"]
+    assert events.events[0][4] == ()
+
+
 def test_an_empty_plan_sends_and_logs_nothing():
     events = Events()
     result = run(plan_of(), events)
@@ -202,7 +222,7 @@ def test_a_test_email_is_marked_in_the_subject_and_says_who_it_would_have_gone_t
 
 def test_the_test_notice_for_the_overdue_notice_says_the_director_would_have_been_copied():
     planned = plan_of(case("222", exam="April 30th, 2026", name="Dr. Smith")).to_send[0]
-    assert "would have gone to Dr. Smith, with the Director copied." in notice_for_test(planned)
+    assert "would have gone to Dr. Smith, with the doctors copied." in notice_for_test(planned)
 
 
 def test_the_test_notice_calls_an_unnamed_provider_the_provider():

@@ -238,7 +238,7 @@ own client secret and sends as the mailbox. Nothing here is needed to preview.
 | `MICROSOFT_CLIENT_ID` | The app registration's application (client) ID |
 | `MICROSOFT_CLIENT_SECRET` | The app's client secret. Expires, see below |
 | `MICROSOFT_SENDER_EMAIL` | The mailbox the emails are sent from |
-| `STAFF_CC_EMAILS` | Copied on the Day 11 overdue notice: Dr. Shelton and Dr. Nguyen, comma-separated. While testing, use your own addresses, and put the real ones in when going live |
+| `STAFF_CC_EMAILS` | Copied on the overdue notices (Dr. Shelton and Dr. Nguyen), comma-separated. An email is never copied to the address it is going to, so a provider listed here gets the notice once, in the To line |
 | `REMINDERS_TEST_RECIPIENT` | Where `--live --test` sends everything |
 | `REMINDERS_GO_LIVE` | `true` switches on sending to the providers. Keep it off until Dr. has approved the emails |
  
@@ -646,8 +646,7 @@ day. A run that finds any of these unmet refuses to start, says why before it to
 sheet, and exits with code 2. See [Microsoft Graph Setup](#microsoft-graph-setup) for the
 settings.
  
-The overdue notice must copy both doctors. If `STAFF_CC_EMAILS` is empty it is listed under
-"needs attention" and not sent, and the other reminders still go.
+The overdue notices must copy the doctors in `STAFF_CC_EMAILS`. A copy is never sent to the address the email is going to, and an address written twice is copied once. If `STAFF_CC_EMAILS` is empty it is listed under "needs attention" and not sent, and the other reminders still go.
  
 **Before going live, put the real addresses in `STAFF_CC_EMAILS`.** While you test, it holds your own addresses. The real run copies whatever it holds, so leaving test addresses there would send the doctors' copy to the wrong people.
 
@@ -678,7 +677,7 @@ with the provider's name and the subject, never an address; any that **failed to
 the `STOPPED` notice and what **wasn't attempted**; cases that **need attention** (the exam
 date can't be read, no provider is named, the provider has no usable address, or there is
 no Director address to copy); reminders due but **not sent** on purpose, with the reason;
-reminders **already sent**; and a summary. It is also logged, in `logs/reminders.log` (and
+reminders **already sent**; and a summary. A repeat overdue notice that went out earlier the same day is listed under already sent too. It is also logged, in `logs/reminders.log` (and
 `logs/reminders_error.log` for failures), apart from the sweep's and the pipeline's logs.
 No address, secret or sign-in token is ever printed or logged.
 
@@ -1171,7 +1170,7 @@ It prints the sandbox sheet's title first, then each check as `[OK]` or `[FAILED
  
 - It works only on scratch tabs that it creates, named `ReminderCheck ...`, and deletes them at the end, even when a check fails. A scratch tab left by a run that was cut off is removed at the start of the next one.
 - The reminders command is handed a stand-in spreadsheet that maps `Ongoing`, `Finished` and `Reminders Sent` to the scratch tabs and refuses every other name, so it can't reach a real tab. The only real tab it reads is `Contacts`, once, to find the two providers.
-- Every case is made up by the script. Your `.env` is read for the Microsoft settings and never changed. For the run, real sending is switched on, the test address is the first provider, and the Director copy goes to the second, so the Director's real address in `.env` is never emailed.
+- Every case is made up by the script. Your `.env` is read for the Microsoft settings and never changed. For the run, real sending is switched on, the test address is the first provider, and the doctors' copy goes to both test addresses, as in the real `.env`, so a real doctor's address in `.env` is never emailed. A notice to the first provider is therefore copied to the second only.
 - Every request to Microsoft goes through a guard that blocks an email sent or copied to anyone but the two providers, and any address that isn't Microsoft's, whatever the rest of the script does.
 - It refuses to run unless the sheet's title contains `sandbox`.
 - It runs the command from a temporary folder, so its lock file and logs never touch the project folder.

@@ -46,11 +46,23 @@ def _name(planned):
 
 def notice_for_test(planned):
     """The lines put above a test email, saying where the real one would have gone."""
-    copy = ", with the Director copied" if planned.reminder.cc_director else ""
+    copy = ", with the doctors copied" if planned.reminder.cc_director else ""
     return (
         f"[TEST] This reminder would have gone to {_name(planned)}{copy}. "
         "Nothing was written to the Reminders Sent tab.\n\n"
     )
+
+
+def _copies(to, cc_emails):
+    """The addresses to copy: each once, and never the address the email is already going to."""
+    seen = {str(to).strip().casefold()}
+    copies = []
+    for address in cc_emails:
+        key = str(address).strip().casefold()
+        if key not in seen:
+            seen.add(key)
+            copies.append(address)
+    return tuple(copies)
 
 
 def _label(planned):
@@ -73,8 +85,8 @@ def deliver(plan, send, log=None, stamp=None, test_recipient=None, cc_emails=(),
             body = notice_for_test(planned) + body
         else:
             to = planned.case.provider_email
-            cc = tuple(cc_emails) if planned.reminder.cc_director else ()
-            if planned.reminder.cc_director and not cc:
+            cc = _copies(to, cc_emails) if planned.reminder.cc_director else ()
+            if planned.reminder.cc_director and not cc_emails:
                 # The plan already holds these back. This is the last line of defence.
                 reason = "the Director's address to copy isn't set"
                 result.failed.append((planned, reason))

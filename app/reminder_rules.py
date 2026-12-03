@@ -176,6 +176,8 @@ def _repeat_decision(today, overdue_log, every, limit):
                 "Reminders Sent tab is empty or isn't a date), so no repeat notice is sent"
             )
         )
+    if any(key == OVERDUE_REPEAT and on == today for key, on in overdue_log):
+        return Decision(already_sent=REPEAT_REMINDER)    # one went today, so say so
     repeats = sum(1 for key, _ in overdue_log if key == OVERDUE_REPEAT)
     if limit is not None and repeats >= limit:
         return Decision()
@@ -209,7 +211,9 @@ def decide_reminders(
         if report_submitted:
             return Decision(unsent=tuple(unsent))
         repeat = _repeat_decision(today, overdue_log, repeat_every, repeat_limit)
-        return Decision(send=repeat.send, problem=repeat.problem, unsent=tuple(unsent))
+        return Decision(
+            send=repeat.send, already_sent=repeat.already_sent, problem=repeat.problem, unsent=tuple(unsent)
+        )
 
     chosen = max(eligible, key=lambda r: r.day)
     for reminder in eligible:

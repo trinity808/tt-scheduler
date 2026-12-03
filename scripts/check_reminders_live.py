@@ -17,8 +17,10 @@ the rest of the script does.
 
 Its settings are given to the command in memory. Your .env is read for the Microsoft
 settings and never changed, and three settings are replaced for the run: real sending
-is switched on, the test address is the first provider, and the Director copy goes to
-the second provider, so a Director address in .env is never emailed.
+is switched on, the test address is the first provider, and the doctors' copy goes to
+both test addresses, as in the real .env, so a real doctor's address in .env is never
+emailed. An email is never copied to the address it is going to, so a notice to the first
+provider is copied to the second only.
 
 It refuses to run unless the sheet's title contains "sandbox", and on a weekend, when
 no reminder is sent. A group that sends real email also waits for you to type yes,
@@ -237,7 +239,7 @@ def build_env(real_env, people):
         raise Refusal([str(error)]) from None
     env["REMINDERS_GO_LIVE"] = "true"
     env["REMINDERS_TEST_RECIPIENT"] = people[0].email
-    env["STAFF_CC_EMAILS"] = people[1].email
+    env["STAFF_CC_EMAILS"] = f"{people[0].email}, {people[1].email}"
     return env
 
 
@@ -758,8 +760,8 @@ def check_test_emails(ctx):
     overdue = [e for e in sent if "OVERDUE" in e.subject]
     check(
         "only the overdue notice says the Director would have been copied",
-        len(overdue) == 1 and "with the Director copied" in overdue[0].body
-        and sum("with the Director copied" in e.body for e in sent) == 1,
+        len(overdue) == 1 and "with the doctors copied" in overdue[0].body
+        and sum("with the doctors copied" in e.body for e in sent) == 1,
     )
     check("--show-text printed the emails' text", "Hello Dr. Smith," in report and "Hello Dr. Doe," in report)
     check("the case with no address is reported and the rest still went", "Needs attention (1):" in report and "Case LC-67:" in report)
@@ -881,7 +883,7 @@ def check_wrong_sender(ctx):
     sent = emails_since(ctx, start)
     check("the next run sends all three", outcome.exit_code == 0 and "Sent (3):" in outcome.output and len(sent) == 3 and all(e.status == 202 for e in sent), outcome.output[:300])
     check(
-        "they went to the providers, with the Director copied on the overdue notice only",
+        "they went to the providers, with the doctors copied on the overdue notice only",
         sorted((e.to[0].casefold(), len(e.cc)) for e in sent)
         == sorted([(ctx.first.email.casefold(), 0), (ctx.first.email.casefold(), 1), (ctx.second.email.casefold(), 0)])
         and all(e.cc == [ctx.second.email] for e in sent if "OVERDUE" in e.subject),
@@ -1137,8 +1139,9 @@ def check_repeat(ctx):
     outcome = run_reminders(stand_in, ["--live"], ctx.env, ctx.post, ctx.work, ctx.now)
     show(outcome.output)
     check(
-        "a rerun the same day sends nothing",
-        outcome.exit_code == 0 and "Sent: nothing today." in outcome.output and nothing_went_out(ctx, start, tokens),
+        "a rerun the same day sends nothing and lists the repeat as already sent",
+        outcome.exit_code == 0 and "Sent: nothing today." in outcome.output and nothing_went_out(ctx, start, tokens)
+        and "Already sent (1):" in outcome.output and "Case LC-96: Repeat overdue notice" in outcome.output,
         outcome.output[:300],
     )
     clock = ctx.now or datetime.now(timezone.utc)
@@ -1267,7 +1270,7 @@ def plan_text(sheet_title, today, people, env, chosen, roster):
     lines += [
         "Settings for this run only (your .env is not changed):",
         f"  test emails go to          {env['REMINDERS_TEST_RECIPIENT']}",
-        f"  the Director copy goes to  {env['STAFF_CC_EMAILS']}",
+        f"  the doctors' copy goes to  {env['STAFF_CC_EMAILS']}",
         "Cases it would put on scratch tabs, each due today:",
     ]
     for case in roster:

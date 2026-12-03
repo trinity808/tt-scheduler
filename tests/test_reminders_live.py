@@ -300,7 +300,7 @@ def test_a_test_email_is_marked_and_says_who_it_was_for(tmp_path):
     check_in, overdue = web.sends
     assert check_in["subject"] == "[TEST] DDS case 111: report check-in"
     assert check_in["body"].startswith("[TEST] This reminder would have gone to Dr. Doe.")
-    assert "Dr. Smith, with the Director copied." in overdue["body"]
+    assert "Dr. Smith, with the doctors copied." in overdue["body"]
 
 
 def test_a_test_run_writes_nothing_and_creates_no_tab(tmp_path):

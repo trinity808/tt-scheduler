@@ -270,7 +270,7 @@ def test_a_weekend_is_refused_and_a_weekday_is_not():
 
 def test_the_settings_replace_the_director_the_test_address_and_go_live_whatever_env_says():
     env = live.build_env(REAL_ENV, people())
-    assert env["STAFF_CC_EMAILS"] == DOE
+    assert env["STAFF_CC_EMAILS"] == f"{SMITH}, {DOE}"
     assert env["REMINDERS_TEST_RECIPIENT"] == SMITH
     assert env["REMINDERS_GO_LIVE"] == "true"
     assert DR_REAL not in env.values() and STRANGER not in env.values()
@@ -424,10 +424,10 @@ def test_the_standard_roster_has_one_due_reminder_per_case(today):
         assert decide_reminders(case.exam, today).send.key == case.reminder
 
 
-def test_the_day_11_notice_belongs_to_the_first_provider_so_its_copy_goes_to_a_different_address():
+def test_the_day_11_notice_belongs_to_the_first_provider_so_its_copy_goes_to_the_other_address():
     roster = live.standard_roster(TODAY, *people())
     day_11 = [c for c in roster if c.reminder == DAY_11_OVERDUE][0]
-    assert day_11.provider_email == SMITH and live.build_env(REAL_ENV, people())["STAFF_CC_EMAILS"] == DOE
+    assert day_11.provider_email == SMITH and live.build_env(REAL_ENV, people())["STAFF_CC_EMAILS"] == f"{SMITH}, {DOE}"
 
 
 def test_a_case_row_follows_the_headers_and_is_never_a_patient():
@@ -542,10 +542,10 @@ def test_the_plan_shows_what_it_would_do_and_changes_nothing(capsys):
     assert all(tab.writes == [] for tab in book.tabs.values())
 
 
-def test_the_plan_says_the_director_copy_goes_to_the_second_provider_not_env(capsys):
+def test_the_plan_says_the_doctors_copy_goes_to_the_two_test_addresses_not_env(capsys):
     go(["--plan"])
     out = capsys.readouterr().out
-    assert f"the Director copy goes to  {DOE}" in out and DR_REAL not in out and STRANGER not in out
+    assert f"the doctors' copy goes to  {SMITH}, {DOE}" in out and DR_REAL not in out and STRANGER not in out
 
 
 @pytest.mark.parametrize("title", ["Trinity Tree Tracking", ""])
@@ -698,7 +698,7 @@ def test_a_group_is_given_settings_that_never_include_a_stranger(capsys, monkeyp
     monkeypatch.setattr(live, "GROUPS", [sending_group(seen)])
     go(answers=["yes"])
     env = seen[0].env
-    assert env["STAFF_CC_EMAILS"] == DOE and env["REMINDERS_TEST_RECIPIENT"] == SMITH
+    assert env["STAFF_CC_EMAILS"] == f"{SMITH}, {DOE}" and env["REMINDERS_TEST_RECIPIENT"] == SMITH
     assert DR_REAL not in env.values() and STRANGER not in env.values()
 
 

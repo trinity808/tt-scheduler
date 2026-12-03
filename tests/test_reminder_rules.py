@@ -544,6 +544,31 @@ def test_a_notice_logged_today_is_not_repeated_today():
     assert overdue(d(19), FIRST + [(OVERDUE_REPEAT, d(19))]).send is None
 
 
+def test_a_repeat_sent_today_is_reported_as_already_sent_and_is_not_sent_again():
+    decision = overdue(d(19), FIRST + [(OVERDUE_REPEAT, d(19))])
+    assert decision.send is None and decision.already_sent is REPEAT_REMINDER
+
+
+def test_a_repeat_sent_today_is_still_reported_when_the_limit_has_been_reached():
+    decision = overdue(d(19), FIRST + [(OVERDUE_REPEAT, d(19))], repeat_limit=1)
+    assert decision.send is None and decision.already_sent is REPEAT_REMINDER
+
+
+def test_a_repeat_sent_on_an_earlier_day_is_not_reported_as_already_sent():
+    decision = overdue(d(20), FIRST + [(OVERDUE_REPEAT, d(19))])
+    assert decision.send is None and decision.already_sent is None
+
+
+def test_a_day_11_notice_logged_today_that_is_not_scheduled_today_is_not_called_a_repeat():
+    decision = overdue(d(19), [(DAY_11_OVERDUE, d(19))])
+    assert decision.send is None and decision.already_sent is None
+
+
+def test_a_finished_case_reports_no_repeat_even_if_one_went_today():
+    decision = overdue(d(19), FIRST + [(OVERDUE_REPEAT, d(19))], report_submitted=True)
+    assert decision.send is None and decision.already_sent is None
+
+
 def test_the_day_11_notice_is_not_followed_by_a_repeat_on_the_same_day():
     decision = overdue(d(15), FIRST, already_sent=(DAY_11_OVERDUE,))
     assert decision.already_sent.key == DAY_11_OVERDUE and decision.send is None

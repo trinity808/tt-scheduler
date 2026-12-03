@@ -635,6 +635,18 @@ def test_a_limit_that_makes_no_sense_is_replaced_by_no_limit_with_a_problem(valu
     assert len(problems) == 1 and "reminders_overdue_max_repeats must be a whole number" in problems[0]
 
 
+def test_a_repeat_sent_today_is_listed_as_already_sent_and_not_as_nothing_due(tmp_path, capsys):
+    sent = DAY_11_SENT + [("111", "OVERDUE_REPEAT", "2026-05-19")]
+    plan = plan_for(d(19), [case("111")], sent=sent)
+    assert plan.to_send == [] and plan.nothing_due == 0
+    assert [(c, r.key) for c, r in plan.already_sent] == [("111", "OVERDUE_REPEAT")]
+    book, _ = world([case("111")], sent=sent)
+    run(tmp_path, ["--today", "2026-05-19"], book)
+    out = capsys.readouterr().out
+    assert "Already sent (1):" in out and "Case 111: Repeat overdue notice" in out
+    assert "1 already sent, 0 held back, 0 in Finished (skipped), 0 with nothing due." in out
+
+
 def test_the_command_uses_the_settings(tmp_path, capsys):
     book, _ = world([case("111")], sent=DAY_11_SENT)
     run(tmp_path, ["--today", "2026-05-19"], book)
