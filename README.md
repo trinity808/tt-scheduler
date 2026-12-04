@@ -238,7 +238,7 @@ own client secret and sends as the mailbox. Nothing here is needed to preview.
 | `MICROSOFT_CLIENT_ID` | The app registration's application (client) ID |
 | `MICROSOFT_CLIENT_SECRET` | The app's client secret. Expires, see below |
 | `MICROSOFT_SENDER_EMAIL` | The mailbox the emails are sent from |
-| `STAFF_CC_EMAILS` | Copied on the Day 11 overdue notice (the Director), comma-separated |
+| `STAFF_CC_EMAILS` | Copied on the overdue notices (Dr. Shelton and Dr. Nguyen), comma-separated. An email is never copied to the address it is going to, so a provider listed here gets the notice once, in the To line |
 | `REMINDERS_TEST_RECIPIENT` | Where `--live --test` sends everything |
 | `REMINDERS_GO_LIVE` | `true` switches on sending to the providers. Keep it off until Dr. has approved the emails |
  
@@ -286,6 +286,8 @@ Settings are split in two, by one rule: anything that is the same for everyone l
   "adult_age_cutoff": 18,
   "max_files_per_run": 200,
   "sweep_lock_stale_minutes": 15,
+  "reminders_overdue_every_business_days": 2,
+  "reminders_overdue_max_repeats": null,
   "adult_template_path": "templates/adult_report_template.docx",
   "child_template_path": "templates/child_report_template.docx",
   "generated_docs_folder": "reports",
@@ -304,6 +306,8 @@ Settings:
 - `max_files_per_run`: maximum number of PDFs to process in one scheduler run.
 - `sweep_lock_stale_minutes`: how old, in minutes, a sweep's lock must be before the next live sweep assumes its owner died and takes it over. 15 if missing. Must be a positive number, or 15 is used and a warning is logged. See [Running the sweep](#running-the-sweep).
 - `reminders_lock_stale_minutes`: the same, for the reminders' own `reminders.lock`: how old, in minutes, that lock must be before the next live reminders run assumes its owner died and takes it over. Optional, and not in the file by default. 15 if missing. Must be a positive number, or 15 is used and a warning is logged. See [Reminders](#reminders-who-is-emailed-today).
+- `reminders_overdue_every_business_days`: how many business days (Monday to Friday) pass between overdue notices after the Day 11 one. 2 if missing. Must be a whole number, 1 or more, or 2 is used and a warning is logged. See [Reminders](#reminders-who-is-emailed-today).
+- `reminders_overdue_max_repeats`: the most repeat overdue notices sent after the Day 11 one. `null` (or missing) means no limit, so they go on until the case is finished. 0 means no repeats. Must be a whole number, 0 or more, or `null`, or there is no limit and a warning is logged.
 - `adult_template_path`: path to the adult DOCX template.
 - `child_template_path`: path to the child DOCX template.
 - `generated_docs_folder`: local folder for filled report documents.
@@ -578,12 +582,13 @@ one in the `Reminders Sent` tab.
  
 | Day | Reminder | Goes out |
 |---|---|---|
-| 1 | Upload behavioral observations and testing materials (target: within 48 hours of the exam) | always |
+| 1 | Upload behavioral observations and testing materials | always |
 | 3 | Materials overdue | only if materials aren't uploaded (not sent yet, see below) |
 | 5 | Midpoint check-in on the report | until the report is in |
 | 8 | Report due in 2 days | until the report is in |
 | 10 | Report due today | until the report is in |
-| 11 | Overdue notice, **director copied** | until the report is in |
+| 11 | Overdue notice, **Dr. Shelton and Dr. Nguyen copied** | until the report is in |
+| after 11 | Repeat overdue notice, **directors copied**, every 2 business days | until the report is in |
  
 Day 0 is the date of the exam, and deadlines are calendar days, so the report is due 10
 days after it. Everything goes to the provider. A provider who meets every deadline gets at
@@ -594,6 +599,10 @@ deadline, so on a weekend they go out the Friday before, and say the due date in
 "today". Days 1, 3, 5 and 11 follow something that has already happened, so on a weekend they
 go out the Monday after (Day 11 can't go earlier: nothing is overdue yet). If two reminders
 land on one day, only the later one goes.
+
+**After Day 11.** If the report still isn't in, a repeat overdue notice goes out every 2 business days (Monday to Friday), copied to the same addresses as the Day 11 notice, until the case is finished. Each says how many days overdue it is. Two settings in `config/settings.json` change this without touching the code: `reminders_overdue_every_business_days` and `reminders_overdue_max_repeats` (see Configuration), and a change applies the next time the command runs.
+ 
+Unlike the schedule above, repeats are counted from the **date the last overdue notice was logged as sent** in the `Reminders Sent` tab, not from the exam. So a day with no run only delays the next one, and it sends one notice, not several. A case with no overdue notice in the log never gets repeats, which keeps the first live run from emailing every old open case. Holidays count as business days, as they do everywhere in the schedule.
  
 **What it needs on the sheet**
  
@@ -604,8 +613,7 @@ land on one day, only the later one goes.
 - A `Reminders Sent` tab. The command creates it the first time it sends, with the columns
   `Case ID`, `Reminder` (such as `DAY_5`), `Recipient` (the provider's name, never an
   address), `Sent On` and `Sent At` (Arizona time). A reminder listed there counts as already
-  sent, so a second run the same day sends nothing new. A row added by hand only needs `Case
-  ID` and `Reminder`. Without the tab, nothing counts as sent.
+  sent, so a second run the same day sends nothing new. A row added by hand needs `Case ID` and `Reminder`, and for an overdue notice (`DAY_11_OVERDUE` or `OVERDUE_REPEAT`) also `Sent On`, because the next repeat is counted from it. `Sent On` can be written `2026-05-15` or `5/15/2026`. If the date of the last overdue notice is empty or can't be read, the case is listed under needs attention and no repeat is sent until it is fixed.
  
 **Run it after the sweep and the screenshot matcher**, in this order, since the reminders
 use what they leave on the sheet: the sweep fills each case's `Provider Email`, and the
@@ -638,8 +646,11 @@ day. A run that finds any of these unmet refuses to start, says why before it to
 sheet, and exits with code 2. See [Microsoft Graph Setup](#microsoft-graph-setup) for the
 settings.
  
-The overdue notice must copy the Director. If `STAFF_CC_EMAILS` is empty it is listed under
-"needs attention" and not sent, and the other reminders still go.
+The overdue notices must copy the doctors in `STAFF_CC_EMAILS`. A copy is never sent to the address the email is going to, and an address written twice is copied once. If `STAFF_CC_EMAILS` is empty it is listed under "needs attention" and not sent, and the other reminders still go.
+ 
+**Before going live, put the real addresses in `STAFF_CC_EMAILS`.** While you test, it holds your own addresses. The real run copies whatever it holds, so leaving test addresses there would send the doctors' copy to the wrong people.
+
+Every email ends with "Reply to this email with any questions." just above the sign-off. A reply goes to the sending mailbox, `support@trinitytreepsych.com`, so someone has to read it.
  
 **While it sends.** Emails go one at a time, and it signs in to Microsoft once. With nothing
 to send it doesn't sign in, and doesn't create the `Reminders Sent` tab. A row is written as
@@ -666,7 +677,7 @@ with the provider's name and the subject, never an address; any that **failed to
 the `STOPPED` notice and what **wasn't attempted**; cases that **need attention** (the exam
 date can't be read, no provider is named, the provider has no usable address, or there is
 no Director address to copy); reminders due but **not sent** on purpose, with the reason;
-reminders **already sent**; and a summary. It is also logged, in `logs/reminders.log` (and
+reminders **already sent**; and a summary. A repeat overdue notice that went out earlier the same day is listed under already sent too. It is also logged, in `logs/reminders.log` (and
 `logs/reminders_error.log` for failures), apart from the sweep's and the pipeline's logs.
 No address, secret or sign-in token is ever printed or logged.
 
@@ -1149,7 +1160,9 @@ It prints the sandbox sheet's title first, then each check as `[OK]` or `[FAILED
 | `quiet` | 3, 9, 11 | A due reminder with no usable address, a `Reminders Sent` tab that is damaged or filled in by hand, and whether failure alerts are on | none |
 | `test-mode` | 6, 10 | `--live --test`: `[TEST]` emails to the first provider only, nobody copied, nothing logged; and the lock | about 6, all marked `[TEST]` |
 | `failures` | 7, 8 | A wrong sender and a wrong secret, which Microsoft refuses; then a run that sends what failed | 3, real |
-| `sends` | 1, 2, 4, 5 | A real send to four cases: each goes to its own provider, a psychometrist's address is never used, only the overdue notice copies the Director, the log rows, a rerun that sends nothing, and a case added afterwards | 5, real |
+| `sends` | 1, 2, 4, 5, 12 | A real send to four cases: each goes to its own provider, a psychometrist's address is never used, only the overdue notice copies the Director, the log rows, a rerun that sends nothing, and a case added afterwards. Then the repeat overdue notice (scenario 12) | 7, real |
+
+**Scenario 12, the repeat overdue notice.** Two cases are made up whose Day 11 notice is already in the log. One has its `Sent On` date typed in, the way a person types it, dated two business days ago; the other has no date. The check shows how Google gives the typed date back (a `[NOTE]` line), then runs three days against the same tabs: today, when the dated case gets a repeat and the undated one is reported as needing attention; one business day later, when nothing is sent, because the count starts again from the repeat; and two business days later, when the second repeat goes out, counted from the date the first repeat logged. It also shows that the date the command writes reads back from Google as the right day. Only the first of the three days is the real date. The other two are given to the command as if it were later, so the log rows for them carry those later dates, on a scratch tab that is deleted.
  
 **The `yes` prompt.** Before any group that sends, it shows the sandbox sheet's title and the two addresses, and waits for you to type `yes`. Anything else ends the run with nothing sent.
  
@@ -1157,7 +1170,7 @@ It prints the sandbox sheet's title first, then each check as `[OK]` or `[FAILED
  
 - It works only on scratch tabs that it creates, named `ReminderCheck ...`, and deletes them at the end, even when a check fails. A scratch tab left by a run that was cut off is removed at the start of the next one.
 - The reminders command is handed a stand-in spreadsheet that maps `Ongoing`, `Finished` and `Reminders Sent` to the scratch tabs and refuses every other name, so it can't reach a real tab. The only real tab it reads is `Contacts`, once, to find the two providers.
-- Every case is made up by the script. Your `.env` is read for the Microsoft settings and never changed. For the run, real sending is switched on, the test address is the first provider, and the Director copy goes to the second, so the Director's real address in `.env` is never emailed.
+- Every case is made up by the script. Your `.env` is read for the Microsoft settings and never changed. For the run, real sending is switched on, the test address is the first provider, and the doctors' copy goes to both test addresses, as in the real `.env`, so a real doctor's address in `.env` is never emailed. A notice to the first provider is therefore copied to the second only.
 - Every request to Microsoft goes through a guard that blocks an email sent or copied to anyone but the two providers, and any address that isn't Microsoft's, whatever the rest of the script does.
 - It refuses to run unless the sheet's title contains `sandbox`.
 - It runs the command from a temporary folder, so its lock file and logs never touch the project folder.
@@ -1373,7 +1386,9 @@ Use your own Dropbox app and your own copy of the sheet while developing. Produc
   hand, or the next run sends that reminder again.
 - Microsoft accepting an email isn't proof it arrived. Bounces and undelivered emails aren't detected.
 - The Microsoft client secret expires (10 November 2028, see Microsoft Graph Setup), and Mail.Send isn't yet limited to the one mailbox.
-- Each reminder goes out on its own day only. Runs are manual, so a day with no run loses that day's reminder, and the report doesn't yet say what was missed.
+- Days 1 to 11 each go out on their own day only. Runs are manual, so a day with no run loses that day's reminder, and the report doesn't yet say what was missed. The repeat overdue notices are the exception: they follow the last one sent, so a missed day only delays them.
+- Holidays count as business days, both for the schedule and for the repeat overdue notices. Dr. hasn't said whether a holiday should be skipped.
+- Repeat overdue notices go on until the case is moved to Finished, unless `reminders_overdue_max_repeats` is set. A finished report whose screenshot hasn't been matched keeps being chased.
 - The Day 3 reminder is never sent: it goes only if materials aren't uploaded, and nothing tracks that yet. It is listed in the report as held back. Day 1 is sent regardless.
 - "The report is in" means the case is in Finished. A report that has been submitted but whose screenshot hasn't been matched yet looks unsubmitted, so that provider is still reminded.
 - Only providers are reminded (phase 1). A case where a practicum student took part is reminded through the provider named on the case.

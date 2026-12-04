@@ -42,6 +42,10 @@ one of:
   not sent         due, but held back on purpose, with the reason
 Cases with nothing due today are only counted.
 
+After the Day 11 notice, a repeat overdue notice goes out every `reminders_overdue_every_business_days`
+business days (2 if not set) until the case is finished, or until `reminders_overdue_max_repeats` repeats
+have gone (no limit if not set). Both are in config/settings.json. See reminder_rules.py.
+
 A live run sends one email at a time and writes each one's row to the Reminders Sent
 tab as soon as Microsoft accepts it (see reminders_send.py). A failed send is
 reported and left for the next run. If a row can't be written the run stops, and says
@@ -76,7 +80,13 @@ from app.mail_sender import (
     send_email,
     staff_cc_emails,
 )
-from app.reminder_rules import arizona_now, arizona_today, build_message, decide_reminders
+from app.reminder_rules import (
+    REPEAT_EVERY_DEFAULT,
+    arizona_now,
+    arizona_today,
+    build_message,
+    decide_reminders,
+)
 from app.reminders_send import SendResult, deliver
 from app.reminders_sent_log import SentLog
 from app.reminders_sheet import PROVIDER_EMAIL, read_reminder_data
@@ -87,6 +97,9 @@ REMINDERS_LOG = "reminders.log"
 REMINDERS_ERROR_LOG = "reminders_error.log"
 REMINDERS_LOCK = "reminders.lock"
 LOCK_STALE_SETTING = "reminders_lock_stale_minutes"
+
+OVERDUE_EVERY_SETTING = "reminders_overdue_every_business_days"
+OVERDUE_LIMIT_SETTING = "reminders_overdue_max_repeats"
 
 GO_LIVE = "REMINDERS_GO_LIVE"
 TEST_RECIPIENT = "REMINDERS_TEST_RECIPIENT"
@@ -117,6 +130,42 @@ class RunPlan:
     log_found: bool = True
 
 
+def _whole_number(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def overdue_settings(config):
+    """
+    (every, limit, problems) for the repeat overdue notices, from the settings. `every` is
+    the business days between notices (2 if not set); `limit` is the most repeat notices
+    after the Day 11 one, or None for no limit. A value that makes no sense is replaced by
+    the default, with a problem to log, because stopping the reminders over a typo in a
+    settings file would be worse.
+    """
+    config = config or {}
+    problems = []
+
+    every = config.get(OVERDUE_EVERY_SETTING)
+    if every is None:
+        every = REPEAT_EVERY_DEFAULT
+    elif not _whole_number(every) or every < 1:
+        problems.append(
+            f"{OVERDUE_EVERY_SETTING} must be a whole number of business days, 1 or more, "
+            f"not {every!r}, so {REPEAT_EVERY_DEFAULT} is used"
+        )
+        every = REPEAT_EVERY_DEFAULT
+
+    limit = config.get(OVERDUE_LIMIT_SETTING)
+    if limit is not None and (not _whole_number(limit) or limit < 0):
+        problems.append(
+            f"{OVERDUE_LIMIT_SETTING} must be a whole number, 0 or more, or null for no limit, "
+            f"not {limit!r}, so there is no limit"
+        )
+        limit = None
+
+    return every, limit, problems
+
+
 def _valid_address(text):
     return bool(text) and text.count("@") == 1 and "." in text.split("@")[1] and " " not in text
 
@@ -136,11 +185,12 @@ def _cannot_send(case, reminder):
     return f"Case {case.case_id}: {reminder.label} is due today but can't be sent: {why}"
 
 
-def plan_reminders(data, today, cc_available=True):
+def plan_reminders(data, today, cc_available=True, repeat_every=REPEAT_EVERY_DEFAULT, repeat_limit=None):
     """
     The RunPlan for `today`, from a ReminderData (see reminders_sheet.py).
     `cc_available` is whether there is a Director address to copy: if not, the overdue
-    notice is a problem to fix, not something to send without the copy.
+    notice is a problem to fix, not something to send without the copy. `repeat_every`
+    and `repeat_limit` are the repeat overdue notice settings (see overdue_settings()).
     """
     plan = RunPlan(today=today, notes=list(data.notes), log_found=data.log_found)
 
@@ -168,7 +218,13 @@ def plan_reminders(data, today, cc_available=True):
             report_submitted=False,  # a case in Finished never gets here
             materials_uploaded=None,  # nothing tracks this yet
             already_sent=sent_by_case.get(case.case_id, ()),
+            overdue_log=data.overdue_log.get(case.case_id, ()),
+            repeat_every=repeat_every,
+            repeat_limit=repeat_limit,
         )
+
+        if decision.problem:
+            plan.problems.append(f"Case {case.case_id}: {decision.problem}")
 
         for reminder, reason in decision.unsent:
             plan.not_sent.append((case.case_id, reminder, reason))
@@ -194,9 +250,9 @@ def plan_reminders(data, today, cc_available=True):
     return plan
 
 
-def run_reminders(spreadsheet, today, cc_available=True):
+def run_reminders(spreadsheet, today, cc_available=True, repeat_every=REPEAT_EVERY_DEFAULT, repeat_limit=None):
     """Reads the sheet and plans today's reminders. Writes nothing."""
-    return plan_reminders(read_reminder_data(spreadsheet), today, cc_available)
+    return plan_reminders(read_reminder_data(spreadsheet), today, cc_available, repeat_every, repeat_limit)
 
 
 def _date_argument(text):
@@ -379,6 +435,10 @@ def main(argv=None, spreadsheet=None, config=None, now=None, pause=None, environ
             config_problem,
         )
 
+    repeat_every, repeat_limit, setting_problems = overdue_settings(config)
+    for problem in setting_problems:
+        logger.warning(problem)
+
     env = environment(environ)
     today = args.today or arizona_today(now)
 
@@ -410,7 +470,13 @@ def main(argv=None, spreadsheet=None, config=None, now=None, pause=None, environ
         from app.reminders_report import format_report, summary_line
 
         cc_emails = staff_cc_emails(env)
-        plan = run_reminders(spreadsheet, today, cc_available=bool(cc_emails) or args.test)
+        plan = run_reminders(
+            spreadsheet,
+            today,
+            cc_available=bool(cc_emails) or args.test,
+            repeat_every=repeat_every,
+            repeat_limit=repeat_limit,
+        )
 
         result = None
         if args.live:

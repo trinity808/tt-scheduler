@@ -270,7 +270,7 @@ def test_a_weekend_is_refused_and_a_weekday_is_not():
 
 def test_the_settings_replace_the_director_the_test_address_and_go_live_whatever_env_says():
     env = live.build_env(REAL_ENV, people())
-    assert env["STAFF_CC_EMAILS"] == DOE
+    assert env["STAFF_CC_EMAILS"] == f"{SMITH}, {DOE}"
     assert env["REMINDERS_TEST_RECIPIENT"] == SMITH
     assert env["REMINDERS_GO_LIVE"] == "true"
     assert DR_REAL not in env.values() and STRANGER not in env.values()
@@ -424,10 +424,10 @@ def test_the_standard_roster_has_one_due_reminder_per_case(today):
         assert decide_reminders(case.exam, today).send.key == case.reminder
 
 
-def test_the_day_11_notice_belongs_to_the_first_provider_so_its_copy_goes_to_a_different_address():
+def test_the_day_11_notice_belongs_to_the_first_provider_so_its_copy_goes_to_the_other_address():
     roster = live.standard_roster(TODAY, *people())
     day_11 = [c for c in roster if c.reminder == DAY_11_OVERDUE][0]
-    assert day_11.provider_email == SMITH and live.build_env(REAL_ENV, people())["STAFF_CC_EMAILS"] == DOE
+    assert day_11.provider_email == SMITH and live.build_env(REAL_ENV, people())["STAFF_CC_EMAILS"] == f"{SMITH}, {DOE}"
 
 
 def test_a_case_row_follows_the_headers_and_is_never_a_patient():
@@ -542,10 +542,10 @@ def test_the_plan_shows_what_it_would_do_and_changes_nothing(capsys):
     assert all(tab.writes == [] for tab in book.tabs.values())
 
 
-def test_the_plan_says_the_director_copy_goes_to_the_second_provider_not_env(capsys):
+def test_the_plan_says_the_doctors_copy_goes_to_the_two_test_addresses_not_env(capsys):
     go(["--plan"])
     out = capsys.readouterr().out
-    assert f"the Director copy goes to  {DOE}" in out and DR_REAL not in out and STRANGER not in out
+    assert f"the doctors' copy goes to  {SMITH}, {DOE}" in out and DR_REAL not in out and STRANGER not in out
 
 
 @pytest.mark.parametrize("title", ["Trinity Tree Tracking", ""])
@@ -698,7 +698,7 @@ def test_a_group_is_given_settings_that_never_include_a_stranger(capsys, monkeyp
     monkeypatch.setattr(live, "GROUPS", [sending_group(seen)])
     go(answers=["yes"])
     env = seen[0].env
-    assert env["STAFF_CC_EMAILS"] == DOE and env["REMINDERS_TEST_RECIPIENT"] == SMITH
+    assert env["STAFF_CC_EMAILS"] == f"{SMITH}, {DOE}" and env["REMINDERS_TEST_RECIPIENT"] == SMITH
     assert DR_REAL not in env.values() and STRANGER not in env.values()
 
 
@@ -755,7 +755,7 @@ def test_the_groups_are_named_and_numbered_as_the_checklist_has_them():
     assert groups["quiet"] == ((3, 9, 11), False)
     assert groups["test-mode"] == ((6, 10), True)
     assert groups["failures"] == ((7, 8), True)
-    assert groups["sends"] == ((1, 2, 4, 5), True)
+    assert groups["sends"] == ((1, 2, 4, 5, 12), True)
 
 
 @pytest.mark.parametrize(
@@ -764,7 +764,7 @@ def test_the_groups_are_named_and_numbered_as_the_checklist_has_them():
      ("6,10", ["test-mode"]), ("3,6", ["quiet", "test-mode"]), ("test-mode,quiet", ["quiet", "test-mode"]),
      ("7", ["failures"]), ("8", ["failures"]), ("7,8", ["failures"]), ("11", ["quiet"]),
      ("failures,plumbing", ["plumbing", "failures"]),
-     ("1", ["sends"]), ("2", ["sends"]), ("4", ["sends"]), ("5", ["sends"]), ("1,2,4,5", ["sends"]), ("sends,quiet", ["quiet", "sends"])],
+     ("1", ["sends"]), ("2", ["sends"]), ("4", ["sends"]), ("5", ["sends"]), ("12", ["sends"]), ("1,2,4,5,12", ["sends"]), ("sends,quiet", ["quiet", "sends"])],
 )
 def test_scenarios_and_groups_choose_the_groups_that_hold_them(only, expected):
     assert [g[0] for g in live.choose_groups(only)] == expected
@@ -1122,12 +1122,12 @@ def test_the_sends_group_asks_first_and_does_nothing_on_no(capsys):
     assert code == 2 and len(questions) == 1 and web.calls == [] and book.added == []
 
 
-def test_the_sends_group_sends_five_emails_in_two_runs_and_only_to_the_test_addresses(capsys):
+def test_the_sends_group_sends_seven_emails_in_four_runs_and_only_to_the_test_addresses(capsys):
     code, book, web, _ = go(["--only", "sends"], answers=["yes"])
     out = capsys.readouterr().out
     assert code == 0, out
     emails, signins = sends_and_signins(web)
-    assert len(emails) == 5 and len(signins) == 2           # the first run and the run with the new case; the rerun signs in to nothing
+    assert len(emails) == 7 and len(signins) == 4           # the first run, the run with the new case, and the two repeats; reruns that send nothing sign in to nothing
     for sent in emails:
         assert set(a.casefold() for a in addresses(sent)) <= {SMITH, DOE}
         assert not sent["subject"].startswith("[TEST]")
@@ -1153,7 +1153,7 @@ def test_everything_together_still_passes_and_asks_once_with_the_sends_group(cap
     out = capsys.readouterr().out
     assert code == 0 and len(questions) == 1 and "FAILED" not in out
     emails, _ = sends_and_signins(web)
-    assert len(emails) == 6 + 6 + 5                         # test-mode, failures, sends
+    assert len(emails) == 6 + 6 + 7                         # test-mode, failures, sends
     assert sorted(book.tabs) == ["Contacts", "Ongoing"]
 
 
@@ -1215,3 +1215,125 @@ def test_the_check_notices_when_the_log_stamps_the_wrong_time(capsys, monkeypatc
     monkeypatch.setattr(reminders, "arizona_now", lambda now=None: real(now) - timedelta(hours=3))
     code, *_ = go(["--only", "sends"], answers=["yes"])
     assert code == 1 and "[FAILED] each row has the Arizona date and time" in capsys.readouterr().out
+
+
+# --- Scenario 12: the repeat overdue notice ------------------------------------------
+
+
+@pytest.mark.parametrize("today", WEEKDAYS)
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_the_day_n_business_days_before_and_after_is_a_weekday_with_that_many_between(today, count):
+    before, after = live.business_days_before(today, count), live.weekday_after(today, count)
+    assert before.weekday() < 5 and after.weekday() < 5
+    assert before < today < after
+    assert live.business_days_between(before, today) == count == live.business_days_between(today, after)
+
+
+def test_a_monday_counts_back_over_the_weekend():
+    assert live.business_days_before(date(2026, 11, 16), 2) == date(2026, 11, 12)   # Thursday
+    assert live.weekday_after(date(2026, 11, 20), 2) == date(2026, 11, 24)         # Friday to Tuesday
+
+
+def test_a_log_row_follows_the_headers_and_can_leave_the_date_empty():
+    first = people()[0]
+    row = live.sent_row("LC-96", "DAY_11_OVERDUE", first, date(2026, 11, 12))
+    assert row == ["LC-96", "DAY_11_OVERDUE", "Dr. Smith", "2026-11-12", "08:00:00"]
+    assert live.sent_row("LC-97", "DAY_11_OVERDUE", first, None)[3] == ""
+    assert "@" not in "".join(row)
+
+
+def test_a_date_typed_into_the_fake_log_is_shown_the_way_google_shows_it_and_a_written_one_is_not():
+    tab = Tab("Log", [["Case ID", "Sent On"], ["A", ""], ["B", ""]])
+    tab.update(range_name="B2:B2", values=[["2026-11-05"]], raw=False)
+    tab.update(range_name="B3:B3", values=[["2026-11-05"]])
+    assert tab.get_all_values()[1][1] == "11/5/2026" and tab.get_all_values()[2][1] == "2026-11-05"
+
+
+def test_the_sends_group_prints_what_a_typed_date_reads_back_as(capsys):
+    code, *_ = go(["--only", "sends"], answers=["yes"])
+    out = capsys.readouterr().out
+    assert code == 0 and "reads back from Google as '11/" in out
+
+
+def repeat_emails(web):
+    emails, _ = sends_and_signins(web)
+    return [e for e in emails if "LC-96" in e["subject"] or "LC-97" in e["subject"]]
+
+
+def test_the_repeat_scenario_sends_two_notices_for_the_dated_case_and_none_for_the_undated_one(capsys):
+    code, _, web, _ = go(["--only", "12"], answers=["yes"])
+    out = capsys.readouterr().out
+    assert code == 0, out
+    emails = repeat_emails(web)
+    assert len(emails) == 2 and all(e["subject"] == "OVERDUE: DDS case LC-96 report" for e in emails)
+    assert "Needs attention (1):" in out
+
+
+def test_the_repeat_notices_go_to_the_first_provider_with_the_second_copied_and_to_no_one_else(capsys):
+    _, _, web, _ = go(["--only", "12"], answers=["yes"])
+    for sent in repeat_emails(web):
+        assert [r["emailAddress"]["address"] for r in sent["toRecipients"]] == [SMITH]
+        assert [r["emailAddress"]["address"] for r in sent["ccRecipients"]] == [DOE]
+
+
+def test_the_check_notices_when_a_date_typed_into_the_log_cannot_be_read(capsys, monkeypatch):
+    monkeypatch.setattr("app.reminders_sheet.SENT_ON_FORMATS", ("%Y-%m-%d",))
+    code, *_ = go(["--only", "12"], answers=["yes"])
+    out = capsys.readouterr().out
+    assert code == 1 and "[FAILED] a date typed into the log reads back as the same date" in out
+    assert "[FAILED] the run ended normally and sent one repeat notice" in out
+
+
+def test_the_check_notices_when_no_repeat_is_ever_sent(capsys, monkeypatch):
+    from app.reminder_rules import Decision
+
+    monkeypatch.setattr("app.reminder_rules._repeat_decision", lambda *a, **k: Decision())
+    code, *_ = go(["--only", "12"], answers=["yes"])
+    assert code == 1 and "[FAILED] the run ended normally and sent one repeat notice" in capsys.readouterr().out
+
+
+def test_the_check_notices_when_the_repeat_is_sent_every_day(capsys, monkeypatch):
+    import app.reminder_rules as rules
+
+    monkeypatch.setattr(rules, "_repeat_decision", lambda today, log, every, limit: rules.Decision(send=rules.REPEAT_REMINDER) if log else rules.Decision())
+    code, *_ = go(["--only", "12"], answers=["yes"])
+    assert code == 1 and "[FAILED] a rerun the same day sends nothing" in capsys.readouterr().out
+
+
+def test_the_check_notices_when_the_count_starts_from_the_first_notice_not_the_last(capsys, monkeypatch):
+    import app.reminder_rules as rules
+
+    def from_the_first(today, overdue_log, every, limit):
+        dates = [on for _, on in overdue_log if on is not None]
+        if dates and rules.business_days_between(min(dates), today) >= every:
+            return rules.Decision(send=rules.REPEAT_REMINDER)
+        return rules.Decision()
+
+    monkeypatch.setattr(rules, "_repeat_decision", from_the_first)
+    code, *_ = go(["--only", "12"], answers=["yes"])
+    out = capsys.readouterr().out
+    assert code == 1 and "[FAILED] one business day later still sends nothing" in out
+
+
+def test_the_check_notices_when_the_repeat_is_logged_without_its_date(capsys, monkeypatch):
+    import app.reminders_sent_log as sent_log
+
+    real = sent_log.SentLog.record
+
+    def no_date(self, case_id, key, recipient, when):
+        self.columns = {k: v for k, v in self.columns.items() if k != "Sent On"}
+        return real(self, case_id, key, recipient, when)
+
+    monkeypatch.setattr(sent_log.SentLog, "record", no_date)
+    code, *_ = go(["--only", "12"], answers=["yes"])
+    assert code == 1 and "[FAILED] its Sent On reads back from Google as today's date" in capsys.readouterr().out
+
+
+def test_the_check_notices_when_the_repeat_does_not_copy_the_director(capsys, monkeypatch):
+    from dataclasses import replace as replaced
+
+    import app.reminder_rules as rules
+
+    monkeypatch.setattr(rules, "REPEAT_REMINDER", replaced(rules.REPEAT_REMINDER, cc_director=False))
+    code, *_ = go(["--only", "12"], answers=["yes"])
+    assert code == 1 and "[FAILED] it is the overdue notice, to the provider, copying the Director" in capsys.readouterr().out

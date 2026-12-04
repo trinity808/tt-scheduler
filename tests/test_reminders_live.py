@@ -298,9 +298,9 @@ def test_a_test_run_sends_every_email_to_the_test_address_with_nobody_copied(tmp
 def test_a_test_email_is_marked_and_says_who_it_was_for(tmp_path):
     web = go(tmp_path, TEST_RUN, sheet())
     check_in, overdue = web.sends
-    assert check_in["subject"] == "[TEST] Check-in: report for DDS case 111"
+    assert check_in["subject"] == "[TEST] DDS case 111: report check-in"
     assert check_in["body"].startswith("[TEST] This reminder would have gone to Dr. Doe.")
-    assert "Dr. Smith, with the Director copied." in overdue["body"]
+    assert "Dr. Smith, with the doctors copied." in overdue["body"]
 
 
 def test_a_test_run_writes_nothing_and_creates_no_tab(tmp_path):
@@ -342,7 +342,7 @@ def test_with_nothing_due_it_does_not_sign_in(tmp_path, capsys):
 
 def test_a_case_in_finished_gets_nothing(tmp_path):
     web = go(tmp_path, TEST_RUN, sheet(finished=["111"]))
-    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: report for DDS case 222"]
+    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: DDS case 222 report"]
 
 
 def test_a_reminder_that_cant_go_is_reported_and_the_others_still_do(tmp_path, capsys):
@@ -366,7 +366,7 @@ def test_each_due_reminder_goes_to_its_provider_and_the_overdue_notice_copies_th
     check_in, overdue = web.sends
     assert (check_in["to"], check_in["cc"]) == (DOE_ADDRESS, [])
     assert (overdue["to"], overdue["cc"]) == (SMITH_ADDRESS, [DIRECTOR])
-    assert check_in["subject"] == "Check-in: report for DDS case 111"
+    assert check_in["subject"] == "DDS case 111: report check-in"
     assert check_in["body"].startswith("Hello Dr. Doe,")
     assert "[TEST]" not in check_in["subject"] + check_in["body"]
 
@@ -460,7 +460,7 @@ def test_a_refused_email_is_reported_the_rest_go_and_the_run_exits_with_an_error
     with pytest.raises(SystemExit) as stopped:
         go(tmp_path, TEST_RUN, sheet(), web=web)
     assert stopped.value.code == 1
-    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: report for DDS case 222"]
+    assert [s["subject"] for s in web.sends] == ["[TEST] OVERDUE: DDS case 222 report"]
     out = capsys.readouterr().out
     assert "Failed to send (1), to be tried again on the next run:" in out
     assert "Case 111: Day 5 report check-in to Dr. Doe (Microsoft refused the email (HTTP 400, ErrorInvalidRecipients))" in out
@@ -708,3 +708,52 @@ def test_no_address_secret_or_token_is_ever_shown_logged_or_alerted(tmp_path, ca
     seen += " ".join(a[0] + a[1] for a in alerts)
     for private in EVERYTHING_PRIVATE:
         assert private not in seen, f"{private} reached the output"
+
+
+# --- The repeat overdue notice, sent for real ---------------------------------------------
+# Case 333 (exam April 26, report due May 6) had its Day 11 notice on Thursday May 7. On Monday
+# May 11 two business days have passed (Friday, Monday), so a repeat is due.
+
+LATE_CASE = case("333", when="April 26th, 2026 08:00 AM MST", provider="Dr. Doe", email=DOE_ADDRESS)
+LATE_SENT = [("333", "DAY_11_OVERDUE", "2026-05-07")]
+
+
+def repeats_in(web):
+    return [s for s in web.sends if s["subject"] == "OVERDUE: DDS case 333 report"]
+
+
+def test_a_repeat_goes_to_the_provider_copies_the_director_and_is_logged_as_a_repeat(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    web = go(tmp_path, ["--live"], book)
+    (repeat,) = repeats_in(web)
+    assert (repeat["to"], repeat["cc"]) == (DOE_ADDRESS, [DIRECTOR])
+    assert "is now 5 days overdue." in repeat["body"]
+    assert table(book)[-1] == ["333", "OVERDUE_REPEAT", "Dr. Doe", "2026-05-11", "08:30:05"]
+    assert len(web.sends) == 3  # the Day 5 check-in, the Day 11 notice and the repeat
+
+
+def test_running_again_the_same_day_does_not_repeat_the_repeat(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    go(tmp_path, ["--live"], book)
+    again = go(tmp_path, ["--live"], book)
+    assert again.sends == []
+
+
+def test_the_repeat_comes_again_two_business_days_after_the_one_just_logged(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    go(tmp_path, ["--live"], book)
+    tuesday = datetime(2026, 5, 12, 15, 30, 5, tzinfo=timezone.utc)
+    wednesday = datetime(2026, 5, 13, 15, 30, 5, tzinfo=timezone.utc)
+    assert repeats_in(go(tmp_path, ["--live"], book, now=tuesday)) == []
+    (second,) = repeats_in(go(tmp_path, ["--live"], book, now=wednesday))
+    assert second["to"] == DOE_ADDRESS
+    assert [row[1] for row in table(book) if row[0] == "333"] == ["DAY_11_OVERDUE", "OVERDUE_REPEAT", "OVERDUE_REPEAT"]
+
+
+def test_a_test_run_sends_the_repeat_to_the_test_address_and_logs_nothing(tmp_path):
+    book = sheet(extra_cases=[LATE_CASE], sent=LATE_SENT)
+    before = table(book)
+    web = go(tmp_path, TEST_RUN, book)
+    (repeat,) = [s for s in web.sends if s["subject"].endswith("DDS case 333 report")]
+    assert repeat["to"] == TESTER and repeat["cc"] == [] and repeat["subject"].startswith("[TEST] ")
+    assert table(book) == before

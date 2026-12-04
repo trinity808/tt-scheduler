@@ -1,11 +1,12 @@
 """
 Tests for the reminders preview: planning which reminders are due (app/reminders.py),
-the report it prints (app/reminders_report.py), and the command line, main(), when it 
+the report it prints (app/reminders_report.py), and the command line, main(), when it
 only previews. Sending is tested in tests/test_reminders_live.py.
 
-A preview writes nothing, so every test also checks that. The logger is shared by the 
-whole process, so each test starts and ends with it clean (see tests/log_cleanup.py). 
-It doesn't pass records up to pytest, so the logging tests read the log files.
+A preview writes nothing, so every test also checks that. The
+logger is shared by the whole process, so each test starts and ends with it clean
+(see tests/log_cleanup.py). It doesn't pass records up to pytest, so the logging tests
+read the log files.
 
 The calendar used is May 2026, where May 4 is a Monday. Test addresses are made up and
 unique, so a test can check that none of them ever reaches the report or the log.
@@ -19,7 +20,14 @@ from datetime import date, datetime, timezone
 import pytest
 from gspread.exceptions import WorksheetNotFound
 
-from app.reminders import REMINDERS_ERROR_LOG, REMINDERS_LOG, main, plan_reminders, run_reminders
+from app.reminders import (
+    REMINDERS_ERROR_LOG,
+    REMINDERS_LOG,
+    main,
+    overdue_settings,
+    plan_reminders,
+    run_reminders,
+)
 from app.reminders_report import format_report, summary_counts, summary_line
 from app.reminders_sheet import FINISHED_TAB, ONGOING_TAB, SENT_HEADERS, SENT_TAB, read_reminder_data
 from tests.fakes import FakeSpreadsheet, FakeWorksheet
@@ -53,7 +61,9 @@ def world(cases, finished=(), sent=None):
         FINISHED_TAB: FakeWorksheet([["Case ID", "Date Completed"]] + [[c, "5/8/2026"] for c in finished]),
     }
     if sent is not None:
-        tabs[SENT_TAB] = FakeWorksheet([SENT_HEADERS] + [[c, k, "Provider", "", ""] for c, k in sent])
+        # an entry is (case, key), or (case, key, "Sent On" text) for the overdue notices
+        rows = [[entry[0], entry[1], "Provider", entry[2] if len(entry) > 2 else "", ""] for entry in sent]
+        tabs[SENT_TAB] = FakeWorksheet([SENT_HEADERS] + rows)
     return FakeSpreadsheet(tabs), tabs
 
 
@@ -76,7 +86,7 @@ def test_a_case_with_a_reminder_due_would_be_sent_one_with_the_right_text():
     plan = plan_for(d(11), [case("111")])
     (planned,) = plan.to_send
     assert (planned.case.case_id, planned.reminder.key) == ("111", "DAY_5")
-    assert planned.subject == "Check-in: report for DDS case 111"
+    assert planned.subject == "DDS case 111: report check-in"
     assert planned.body.startswith("Hello Dr. Doe,")
     assert (plan.looked_at, plan.nothing_due, plan.problems) == (1, 0, [])
 
@@ -247,7 +257,7 @@ def test_the_report_lists_each_reminder_with_the_provider_and_the_subject_but_no
     text = format_report(plan_for(d(11), [case("111")]))
     assert "Would send (1):" in text
     assert "Case 111: Day 5 report check-in to Dr. Doe (exam Monday, May 4, 2026)" in text
-    assert "Subject: Check-in: report for DDS case 111" in text
+    assert "Subject: DDS case 111: report check-in" in text
     assert_no_address(text)
 
 
@@ -523,3 +533,133 @@ def test_an_unreadable_settings_file_does_not_stop_the_run(monkeypatch, capsys):
     assert "Case 111" in capsys.readouterr().out
     with open("logs/reminders.log", encoding="utf-8") as log:
         assert "Could not read config/settings.json" in log.read()
+
+
+# --- The repeat overdue notice -----------------------------------------------------------
+# Exam Monday May 4. Its Day 11 notice went out Friday May 15; two business days later is Tuesday May 19.
+
+DAY_11_SENT = [("111", "DAY_11_OVERDUE", "2026-05-15")]
+
+
+def test_two_business_days_after_the_last_notice_a_repeat_is_planned_with_the_days_overdue():
+    plan = plan_for(d(19), [case("111")], sent=DAY_11_SENT)
+    assert [(p.case.case_id, p.reminder.key) for p in plan.to_send] == [("111", "OVERDUE_REPEAT")]
+    planned = plan.to_send[0]
+    assert planned.reminder.cc_director and planned.subject == "OVERDUE: DDS case 111 report"
+    assert "is now 5 days overdue." in planned.body
+    assert plan.problems == [] and plan.nothing_due == 0
+
+
+def test_before_that_nothing_is_due():
+    plan = plan_for(d(18), [case("111")], sent=DAY_11_SENT)
+    assert plan.to_send == [] and plan.nothing_due == 1
+
+
+def test_a_repeat_with_no_director_address_to_copy_is_held_back_like_the_first_notice():
+    book, _ = world([case("111")], sent=DAY_11_SENT)
+    plan = run_reminders(book, d(19), cc_available=False)
+    assert plan.to_send == []
+    assert plan.problems == [
+        "Case 111: Repeat overdue notice is due today but can't be sent: there is no Director address "
+        "to copy (set STAFF_CC_EMAILS in .env)"
+    ]
+
+
+def test_a_repeat_with_no_provider_address_is_a_problem_to_fix():
+    plan = plan_for(d(19), [case("111", email="")], sent=DAY_11_SENT)
+    assert plan.to_send == []
+    assert "Case 111: Repeat overdue notice is due today but can't be sent" in plan.problems[0]
+
+
+def test_a_last_notice_with_no_readable_date_is_listed_as_needing_attention():
+    plan = plan_for(d(19), [case("111")], sent=[("111", "DAY_11_OVERDUE", "")])
+    assert plan.to_send == []
+    assert plan.problems == [
+        "Case 111: can't tell when its last overdue notice was sent (a Sent On cell for it in the "
+        "Reminders Sent tab is empty or isn't a date), so no repeat notice is sent"
+    ]
+
+
+def test_a_case_with_no_logged_overdue_notice_is_never_repeated_however_late():
+    plan = plan_for(d(26), [case("111")], sent=[("111", "DAY_10")])
+    assert plan.to_send == [] and plan.problems == []
+
+
+def test_a_finished_case_is_not_repeated():
+    plan = plan_for(d(19), [case("111")], finished=["111"], sent=DAY_11_SENT)
+    assert plan.to_send == [] and plan.finished == 1
+
+
+def test_the_settings_change_when_the_repeat_is_due():
+    book, _ = world([case("111")], sent=DAY_11_SENT)
+    assert run_reminders(book, d(19), repeat_every=3).to_send == []
+    assert len(run_reminders(book, d(20), repeat_every=3).to_send) == 1
+    assert run_reminders(book, d(19), repeat_limit=0).to_send == []
+
+
+def test_a_notice_for_another_case_does_not_count_for_this_one():
+    plan = plan_for(d(19), [case("111"), case("222")], sent=DAY_11_SENT)
+    assert [p.case.case_id for p in plan.to_send] == ["111"] and plan.nothing_due == 1
+
+
+# --- The settings --------------------------------------------------------------------------
+
+
+def test_with_nothing_set_a_repeat_goes_every_two_business_days_with_no_limit():
+    assert overdue_settings({}) == (2, None, [])
+    assert overdue_settings(None) == (2, None, [])
+
+
+def test_the_settings_are_read():
+    assert overdue_settings(
+        {"reminders_overdue_every_business_days": 3, "reminders_overdue_max_repeats": 5}
+    ) == (3, 5, [])
+
+
+def test_a_limit_of_zero_means_no_repeats_and_null_means_no_limit():
+    assert overdue_settings({"reminders_overdue_max_repeats": 0}) == (2, 0, [])
+    assert overdue_settings({"reminders_overdue_max_repeats": None}) == (2, None, [])
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, "2", True, [2]])
+def test_an_interval_that_makes_no_sense_is_replaced_by_two_with_a_problem(value):
+    every, limit, problems = overdue_settings({"reminders_overdue_every_business_days": value})
+    assert (every, limit) == (2, None)
+    assert len(problems) == 1 and "reminders_overdue_every_business_days must be a whole number" in problems[0]
+
+
+@pytest.mark.parametrize("value", [-1, 2.5, "3", False, [1]])
+def test_a_limit_that_makes_no_sense_is_replaced_by_no_limit_with_a_problem(value):
+    every, limit, problems = overdue_settings({"reminders_overdue_max_repeats": value})
+    assert (every, limit) == (2, None)
+    assert len(problems) == 1 and "reminders_overdue_max_repeats must be a whole number" in problems[0]
+
+
+def test_a_repeat_sent_today_is_listed_as_already_sent_and_not_as_nothing_due(tmp_path, capsys):
+    sent = DAY_11_SENT + [("111", "OVERDUE_REPEAT", "2026-05-19")]
+    plan = plan_for(d(19), [case("111")], sent=sent)
+    assert plan.to_send == [] and plan.nothing_due == 0
+    assert [(c, r.key) for c, r in plan.already_sent] == [("111", "OVERDUE_REPEAT")]
+    book, _ = world([case("111")], sent=sent)
+    run(tmp_path, ["--today", "2026-05-19"], book)
+    out = capsys.readouterr().out
+    assert "Already sent (1):" in out and "Case 111: Repeat overdue notice" in out
+    assert "1 already sent, 0 held back, 0 in Finished (skipped), 0 with nothing due." in out
+
+
+def test_the_command_uses_the_settings(tmp_path, capsys):
+    book, _ = world([case("111")], sent=DAY_11_SENT)
+    run(tmp_path, ["--today", "2026-05-19"], book)
+    assert "Case 111: Repeat overdue notice to Dr. Doe, director copied" in capsys.readouterr().out
+    config = {**config_for(tmp_path), "reminders_overdue_every_business_days": 3}
+    main(["--today", "2026-05-19"], spreadsheet=book, config=config, pause=False)
+    assert "Repeat overdue notice" not in capsys.readouterr().out
+
+
+def test_a_setting_that_makes_no_sense_is_warned_about_in_the_log_and_the_default_is_used(tmp_path, capsys):
+    book, _ = world([case("111")], sent=DAY_11_SENT)
+    config = {**config_for(tmp_path), "reminders_overdue_every_business_days": 0}
+    main(["--today", "2026-05-19"], spreadsheet=book, config=config, pause=False)
+    assert "Repeat overdue notice" in capsys.readouterr().out  # two business days, the default
+    log = read(tmp_path, REMINDERS_LOG)
+    assert "reminders_overdue_every_business_days must be a whole number" in log

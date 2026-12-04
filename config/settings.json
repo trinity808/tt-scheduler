@@ -3,6 +3,8 @@
   "adult_age_cutoff": 18,
   "max_files_per_run": 200,
   "sweep_lock_stale_minutes": 15,
+  "reminders_overdue_every_business_days": 2,
+  "reminders_overdue_max_repeats": null,
   "adult_template_path": "templates/adult_report_template.docx",
   "child_template_path": "templates/child_report_template.docx",
   "generated_docs_folder": "reports",

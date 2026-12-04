@@ -16,6 +16,15 @@ Every reminder goes to the provider. Reminders stop once the item is complete:
 once materials are uploaded (Day 1 and 3), and once the report is submitted
 (everything else). A provider who meets every deadline gets at most four.
 
+After the Day 11 notice. If the report still isn't in, a repeat overdue notice goes
+out every N business days (Monday to Friday; N is 2 unless the settings say otherwise),
+also copied to the directors, until the case is finished or the settings' limit on
+repeats is reached. Unlike the schedule above, repeats are counted from the date the
+last overdue notice was logged as sent, not from the exam. So a day when the command
+didn't run only delays the next one, and a case with no Day 11 notice in the log never
+gets repeats, which keeps a first run from emailing every old open case. Holidays are
+not special: they count as business days, as they do for the schedule above.
+
 Weekends. Nothing goes out on a Saturday or Sunday. A reminder that falls on one
 is moved, in the direction that keeps it useful:
   - Day 8 and Day 10 warn before a deadline, so they move back to the Friday
@@ -54,6 +63,7 @@ DAY_5 = "DAY_5"
 DAY_8 = "DAY_8"
 DAY_10 = "DAY_10"
 DAY_11_OVERDUE = "DAY_11_OVERDUE"
+OVERDUE_REPEAT = "OVERDUE_REPEAT"
 
 REPORT_DAYS = 10  # the report is due this many calendar days after the exam
 
@@ -79,7 +89,13 @@ SCHEDULE = (
     Reminder(DAY_11_OVERDUE, 11, "Day 11 overdue notice", FORWARD, cc_director=True),
 )
 
+# The repeat overdue notice isn't in SCHEDULE: it follows the last notice, not the exam date.
+REPEAT_REMINDER = Reminder(OVERDUE_REPEAT, 0, "Repeat overdue notice", FORWARD, cc_director=True)
+OVERDUE_KEYS = (DAY_11_OVERDUE, OVERDUE_REPEAT)  # the log rows that make up the overdue series
+REPEAT_EVERY_DEFAULT = 2  # business days between overdue notices
+
 BY_KEY = {reminder.key: reminder for reminder in SCHEDULE}
+BY_KEY[OVERDUE_REPEAT] = REPEAT_REMINDER
 
 MATERIALS_UNKNOWN = "materials status isn't tracked yet, so it isn't sent"
 
@@ -114,11 +130,23 @@ def send_date(exam_date, reminder):
     return due + timedelta(days=7 - weekday)
 
 
+def business_days_between(start, end):
+    """The weekdays after `start`, up to and including `end`. 0 if `end` isn't after `start`."""
+    count = 0
+    day = start
+    while day < end:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            count += 1
+    return count
+
+
 @dataclass(frozen=True)
 class Decision:
     send: Reminder = None          # what to send today, if anything
     already_sent: Reminder = None  # what would have gone today, but already did
     unsent: tuple = ()             # (Reminder, reason) due today that won't go, worth saying
+    problem: str = ""              # something a person must fix before a repeat can be judged
 
 
 def _still_needed(reminder, report_submitted, materials_uploaded):
@@ -132,8 +160,41 @@ def _still_needed(reminder, report_submitted, materials_uploaded):
     return True
 
 
+def _repeat_decision(today, overdue_log, every, limit):
+    """
+    Whether a repeat overdue notice is due today. `overdue_log` is [(key, date or None)] for
+    every overdue notice logged as sent for the case, the date being None when the log's
+    Sent On cell is empty or isn't a date. Without a logged notice there is nothing to repeat.
+    """
+    if not overdue_log or today.weekday() >= 5:
+        return Decision()
+    dates = [on for _, on in overdue_log]
+    if any(on is None for on in dates):
+        return Decision(
+            problem=(
+                "can't tell when its last overdue notice was sent (a Sent On cell for it in the "
+                "Reminders Sent tab is empty or isn't a date), so no repeat notice is sent"
+            )
+        )
+    if any(key == OVERDUE_REPEAT and on == today for key, on in overdue_log):
+        return Decision(already_sent=REPEAT_REMINDER)    # one went today, so say so
+    repeats = sum(1 for key, _ in overdue_log if key == OVERDUE_REPEAT)
+    if limit is not None and repeats >= limit:
+        return Decision()
+    if business_days_between(max(dates), today) >= every:
+        return Decision(send=REPEAT_REMINDER)
+    return Decision()
+
+
 def decide_reminders(
-    exam_date, today, report_submitted=False, materials_uploaded=None, already_sent=()
+    exam_date,
+    today,
+    report_submitted=False,
+    materials_uploaded=None,
+    already_sent=(),
+    overdue_log=(),
+    repeat_every=REPEAT_EVERY_DEFAULT,
+    repeat_limit=None,
 ):
     """What to send for one case today. See the module docstring for the rules."""
     due_today = [r for r in SCHEDULE if send_date(exam_date, r) == today]
@@ -147,7 +208,12 @@ def decide_reminders(
             eligible.append(reminder)
 
     if not eligible:
-        return Decision(unsent=tuple(unsent))
+        if report_submitted:
+            return Decision(unsent=tuple(unsent))
+        repeat = _repeat_decision(today, overdue_log, repeat_every, repeat_limit)
+        return Decision(
+            send=repeat.send, already_sent=repeat.already_sent, problem=repeat.problem, unsent=tuple(unsent)
+        )
 
     chosen = max(eligible, key=lambda r: r.day)
     for reminder in eligible:
@@ -162,65 +228,74 @@ def decide_reminders(
 # --- What the email says --------------------------------------------------
 
 
-def _long_date(day):
-    return f"{day:%A}, {day:%B} {day.day}, {day.year}"
+def _short_date(day):
+    """Thursday, November 12. The email names no year: it is always about the coming days."""
+    return f"{day:%A}, {day:%B} {day.day}"
 
 
-def _when_due(send_on, due):
-    return "today" if send_on == due else f"on {_long_date(due)}"
+def _days(count):
+    return f"{count} day" if count == 1 else f"{count} days"
+
+
+def _due_phrase(due, send_on):
+    """'today', or 'Thursday, November 12, in 9 days', counted from the day it is sent."""
+    days_left = (due - send_on).days
+    return "today" if days_left == 0 else f"{_short_date(due)}, in {_days(days_left)}"
+
+
+def _subject_when(due, send_on):
+    """'today' or 'in 2 days', for a subject."""
+    days_left = (due - send_on).days
+    return "today" if days_left == 0 else f"in {_days(days_left)}"
+
+
+REPLY_LINE = "Reply to this email with any questions."
+SIGN_OFF = "Thank you,\nTrinity Tree Psychological Services"
 
 
 def build_message(reminder, case_id, exam_date, send_on, provider_name=""):
     """
-    (subject, body) for a reminder. The body names the case ID and dates only, never
-    the patient. Wording that depends on timing ("due today", "in 2 days") is
-    chosen from the real dates, so a reminder moved off a weekend never says
-    something untrue.
+    (subject, body) for a reminder: the wording Dr. approved. The body names the
+    case ID and dates only, never the patient. Every countdown ("in 9 days", "1 day
+    overdue") is worked out from the real dates, so a reminder moved off a weekend
+    never says something untrue.
     """
     due = report_due_date(exam_date)
-    exam = _long_date(exam_date)
+    exam = _short_date(exam_date)
     greeting = f"Hello {provider_name.strip()}," if provider_name.strip() else "Hello,"
     case = f"DDS case {case_id}"
 
     if reminder.key == DAY_1:
-        subject = f"{case}: please upload behavioral observations and testing materials"
+        subject = f"{case}: materials needed"
         text = (
-            f"The exam for {case} was on {exam}. Please upload the behavioral "
-            "observations and testing materials for this case. Our internal target "
-            "is within 48 hours of the exam."
-            f"\n\nThe report is due {_when_due(send_on, due)}."
+            f"Please upload the behavioral observations and testing materials for {case} "
+            f"(exam {exam}). The report is due {_due_phrase(due, send_on)}."
         )
     elif reminder.key == DAY_3:
-        subject = f"Reminder: materials for {case} are overdue"
+        subject = f"{case}: materials overdue"
         text = (
-            f"The behavioral observations and testing materials for {case} "
-            f"(exam on {exam}) haven't been uploaded yet. Please upload them as "
-            "soon as possible."
+            f"The behavioral observations and testing materials for {case} (exam {exam}) "
+            "have not been uploaded yet. Please upload them as soon as you can. "
+            f"The report is due {_due_phrase(due, send_on)}."
         )
     elif reminder.key == DAY_5:
-        subject = f"Check-in: report for {case}"
+        subject = f"{case}: report check-in"
         text = (
-            f"This is a midpoint check-in on the report for {case} (exam on {exam}). "
-            f"The report is due on {_long_date(due)}."
+            f"A quick check-in on the report for {case} (exam {exam}). "
+            f"It is due {_due_phrase(due, send_on)}."
         )
-    elif reminder.key == DAY_8:
-        days_left = (due - send_on).days
-        when = "in 2 days" if days_left == 2 else f"on {_long_date(due)}"
-        subject = f"Report for {case} is due {when}"
-        text = f"The report for {case} (exam on {exam}) is due {when}."
-    elif reminder.key == DAY_10:
-        when = _when_due(send_on, due)
-        subject = f"Report for {case} is due {when}"
-        text = f"The report for {case} (exam on {exam}) is due {when}."
-    elif reminder.key == DAY_11_OVERDUE:
-        subject = f"OVERDUE: report for {case}"
+    elif reminder.key in (DAY_8, DAY_10):
+        subject = f"{case}: report due {_subject_when(due, send_on)}"
+        text = f"The report for {case} (exam {exam}) is due {_due_phrase(due, send_on)}."
+    elif reminder.key in OVERDUE_KEYS:
+        subject = f"OVERDUE: {case} report"
         text = (
-            f"The report for {case} (exam on {exam}) was due on {_long_date(due)} and "
-            "has not been submitted. The Director is copied on this notice. Please "
-            "submit it as soon as possible."
+            f"The report for {case} (exam {exam}) was due on {_short_date(due)} and is now "
+            f"{_days((send_on - due).days)} overdue. Dr. Shelton and Dr. Nguyen are copied "
+            "on this notice. Please submit it as soon as possible."
         )
     else:
         raise ValueError(f"Unknown reminder: {reminder.key}")
 
-    body = f"{greeting}\n\n{text}\n\nThank you,\nTrinity Tree Psychological Services"
+    body = f"{greeting}\n\n{text}\n\n{REPLY_LINE}\n\n{SIGN_OFF}"
     return subject, body
