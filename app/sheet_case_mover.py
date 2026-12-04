@@ -202,8 +202,6 @@ def move_case_to_finished(
     ongoing_ws.delete_rows(row_number)
     return target_row
 
-
-
 if __name__ == "__main__":
     from app.sheet_client import get_client
     from app.run_lock import acquire, release, LockHeld

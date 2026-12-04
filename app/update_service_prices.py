@@ -25,6 +25,7 @@ from pathlib import Path
 from gspread.utils import rowcol_to_a1
 
 from app.run_lock import LockHeld, acquire, release
+from app.config_loader import load_config
 from app.sheet_client import (
     calculate_service_price,
     get_client,
@@ -34,12 +35,16 @@ from app.sheet_client import (
 
 
 PRICE_LOCK = "pricing.lock"
-LOCK_STALE_SECONDS = 15 * 60
 
 
-def setup_pricing_logger():
+def setup_pricing_logger(settings=None):
     """Create a dedicated logger for pricing runs."""
-    log_dir = Path("logs")
+    if settings is None:
+        settings = load_config()
+
+    log_dir = Path(
+        settings.get("health_check", {}).get("log_folder", "logs")
+    )
     log_dir.mkdir(parents=True, exist_ok=True)
 
     logger = logging.getLogger("trinity_pricing")
@@ -110,10 +115,23 @@ def calculate_updates(ongoing, prices, headers, logger):
     """Build proposed updates without writing to Google Sheets."""
     rows = ongoing.get_all_values()
 
+    case_id_index = headers["Case ID"] - 1
+    case_ids = [
+        row[case_id_index].strip()
+        for row in rows[1:]
+        if case_id_index < len(row)
+        and row[case_id_index].strip()
+    ]
+
+    if len(case_ids) != len(set(case_ids)):
+        raise ValueError(
+            "Duplicate Case IDs found in Ongoing. "
+            "Correct them before running pricing."
+        )
+
     updates = []
     unchanged = 0
     skipped = 0
-    case_ids = []
 
     def get_value(row, column):
         index = headers[column] - 1
@@ -124,8 +142,6 @@ def calculate_updates(ongoing, prices, headers, logger):
 
         if not case_id:
             continue
-
-        case_ids.append(case_id)
 
         services = get_value(row, "Services Requested")
         old_price = get_value(row, "Price")
@@ -158,7 +174,7 @@ def calculate_updates(ongoing, prices, headers, logger):
             "total": total,
         })
 
-    return rows, updates, unchanged, skipped, case_ids
+    return rows, updates, unchanged, skipped
 
 
 def verify_rows(ongoing, original_rows, headers, updates):
@@ -222,16 +238,9 @@ def run_pricing(spreadsheet, live, logger):
         if required not in headers:
             raise ValueError(f"Missing column: {required}")
 
-    original_rows, updates, unchanged, skipped, case_ids = (
+    original_rows, updates, unchanged, skipped = (
         calculate_updates(ongoing, prices, headers, logger)
     )
-
-    # Duplicate Case IDs make row identity ambiguous.
-    if len(case_ids) != len(set(case_ids)):
-        raise ValueError(
-            "Duplicate Case IDs found in Ongoing. "
-            "Correct them before running pricing."
-        )
 
     changed = 0
 
@@ -305,7 +314,13 @@ def main(argv=None, spreadsheet=None, pause=None):
     )
 
     args = parser.parse_args(argv)
-    logger = setup_pricing_logger()
+    settings = load_config()
+    logger = setup_pricing_logger(settings)
+
+    lock_stale_seconds = (
+        int(settings.get("sweep_lock_stale_minutes", 15)) * 60
+    )
+
     lock = None
     exit_code = 0
 
@@ -315,7 +330,7 @@ def main(argv=None, spreadsheet=None, pause=None):
                 lock = acquire(
                     PRICE_LOCK,
                     "live",
-                    LOCK_STALE_SECONDS,
+                    lock_stale_seconds,
                 )
             except LockHeld as error:
                 emit(
@@ -340,12 +355,9 @@ def main(argv=None, spreadsheet=None, pause=None):
         emit(logger, f"Pricing finished ({mode})")
         return exit_code
 
-    except Exception:
+    except Exception as error:
         logger.exception("Pricing failed")
-        print(
-            "Pricing failed. See logs/pricing_error.log.",
-            file=sys.stderr,
-        )
+        print(f"Pricing failed: {error}", file=sys.stderr)
         return 2
 
     finally:
