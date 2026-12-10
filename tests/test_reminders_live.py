@@ -609,7 +609,7 @@ def test_the_age_limit_can_be_set_in_the_settings_file(tmp_path):
 def test_a_bad_age_limit_falls_back_to_the_default_with_a_warning(tmp_path):
     config = {**config_for(tmp_path), "reminders_lock_stale_minutes": 0}
     assert len(go(tmp_path, TEST_RUN, sheet(), config=config).sends) == 2
-    assert "reminders_lock_stale_minutes must be a positive number" in read(tmp_path, REMINDERS_LOG)
+    assert "reminders_lock_stale_minutes must be a positive whole number" in read(tmp_path, REMINDERS_LOG)
 
 
 def test_the_sweeps_lock_does_not_block_the_reminders(tmp_path):

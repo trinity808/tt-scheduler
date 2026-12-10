@@ -293,7 +293,7 @@ def test_an_invalid_limit_is_warned_about_and_fifteen_minutes_is_used(tmp_path):
     ongoing, _ = run(tmp_path, ["--live"], config=config_for(tmp_path, sweep_lock_stale_minutes=0))
     assert ongoing.writes == []                            # 15 applied, so 10 minutes still blocks
     assert read_lock()["token"] == held.token
-    assert "sweep_lock_stale_minutes must be a positive number" in log(tmp_path)
+    assert "sweep_lock_stale_minutes must be a positive whole number" in log(tmp_path)
     assert "so 15 is used" in log(tmp_path)
 
 

@@ -301,10 +301,17 @@ def test_the_limit_defaults_to_fifteen_minutes():
 
 def test_the_limit_can_be_set():
     assert minutes_from_config({"sweep_lock_stale_minutes": 30}) == (30, None)
-    assert minutes_from_config({"sweep_lock_stale_minutes": 0.5}) == (0.5, None)
+    minutes, problem = minutes_from_config(
+        {"sweep_lock_stale_minutes": 0.5}
+    )
+    assert minutes == 15
+    assert "positive whole number" in problem
 
 
-@pytest.mark.parametrize("bad", [0, -5, "15", True, False, float("nan"), float("inf"), [], {}])
+@pytest.mark.parametrize(
+    "bad",
+    [0, -5, 0.5, "15", True, False, float("nan"), float("inf"), [], {}],
+)
 def test_a_limit_that_is_not_a_positive_number_falls_back_with_a_message(bad):
     minutes, problem = minutes_from_config({"sweep_lock_stale_minutes": bad})
     assert minutes == 15

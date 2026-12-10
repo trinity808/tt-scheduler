@@ -205,15 +205,24 @@ def move_case_to_finished(
 
 if __name__ == "__main__":
     from app.sheet_client import get_client
+    from app.run_lock import acquire, release, LockHeld, minutes_from_config
+    from app.config_loader import load_config
 
     sh = get_client()
     ongoing = sh.worksheet("Ongoing")
     finished = sh.worksheet("Finished")
 
-    test_case_id = input("Case ID to move from Ongoing to Finished: ").strip()
+    test_case_id = input(
+        "Case ID to move from Ongoing to Finished: "
+    ).strip()
 
-    payment_status = input("Payment Status (blank to skip): ").strip()
-    date_completed = input("Date Completed (blank to skip): ").strip()
+    payment_status = input(
+        "Payment Status (blank to skip): "
+    ).strip()
+
+    date_completed = input(
+        "Date Completed (blank to skip): "
+    ).strip()
 
     extras = {}
     if payment_status:
@@ -221,8 +230,49 @@ if __name__ == "__main__":
     if date_completed:
         extras["Date Completed"] = date_completed
 
+    lock = None
+
     try:
-        target = move_case_to_finished(ongoing, finished, test_case_id, extra_fields=extras)
+        try:
+            settings = load_config()
+        except Exception as error:
+            settings = {}
+            print(
+                f"Warning: Could not read config/settings.json "
+                f"({error}). Using default lock timeout."
+            )
+
+        minutes, problem = minutes_from_config(settings)
+
+        if problem:
+            print(f"Warning: {problem}")
+
+        lock = acquire(
+            "pricing.lock",
+            "manual-case-move",
+            minutes * 60,
+        )
+
+        target = move_case_to_finished(
+            ongoing,
+            finished,
+            test_case_id,
+            extra_fields=extras,
+        )
+
+        print(
+            f"Moved Case ID {test_case_id} "
+            f"to Finished (row {target})."
+        )
+
+    except LockHeld as error:
+        raise SystemExit(
+            f"Not moved: another operation holds the lock ({error})."
+        )
+
     except ValueError as error:
         raise SystemExit(f"Not moved: {error}")
-    print(f"Moved Case ID {test_case_id} to Finished (row {target}).")
+
+    finally:
+        if lock is not None:
+            release(lock)

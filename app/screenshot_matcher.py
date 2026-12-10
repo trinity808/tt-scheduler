@@ -25,6 +25,9 @@ Matching rules:
 The matcher defaults to dry-run mode. The script
 scripts/check_screenshot_to_finished.py must be run with --live to make
 changes to Google Sheets.
+
+Live moves use pricing.lock to prevent overlapping with the
+service pricing command. Dry runs do not acquire this lock.
 """
 
 import re
@@ -38,12 +41,18 @@ import gspread
 from dotenv import load_dotenv
 
 from apis.dropbox_api import (
-    get_dropbox_client, 
+    get_dropbox_client,
     list_folder_entries,
 )
 from apis.dropbox_metadata import get_file_upload_time
 from app.sheet_case_mover import move_case_to_finished
-
+from app.run_lock import (
+    acquire,
+    release,
+    LockHeld,
+    minutes_from_config,
+)
+from app.config_loader import load_config
 
 load_dotenv()
 
@@ -1059,63 +1068,87 @@ def move_matches(dry_run=True):
 
         return
 
+
     # =====================================================
     # ACTUALLY MOVE RECORDS
     # =====================================================
 
-    print("\n================================")
-    print("MOVING RECORDS")
-    print("================================")
+    lock = None
+    moved_count = 0
 
-    for match in matches_to_move:
-
-        row = match["row"]
-
-        case_id = str(
-            row.get("Case ID", "")
-        ).strip()
-
-        if not case_id:
+    try:
+        try:
+            settings = load_config()
+        except Exception as error:
+            settings = {}
             print(
-                "SKIP: Case ID is blank for",
+                f"Warning: Could not read config/settings.json "
+                f"({error}). Using default lock timeout."
+            )
+
+        minutes, problem = minutes_from_config(settings)
+
+        if problem:
+            print(f"Warning: {problem}")
+
+        try:
+            lock = acquire(
+                "pricing.lock",
+                "screenshot-matcher-live",
+                minutes * 60,
+            )
+        except LockHeld as error:
+            print(
+                "Screenshot movement skipped: "
+                f"another operation holds the lock ({error})."
+            )
+            return
+
+        print("\n================================")
+        print("MOVING RECORDS")
+        print("================================")
+
+        for match in matches_to_move:
+            row = match["row"]
+
+            case_id = str(
+                row.get("Case ID", "")
+            ).strip()
+
+            if not case_id:
+                print(
+                    "SKIP: Case ID is blank for",
+                    row.get("Patient Name", ""),
+                )
+                continue
+
+            date_completed = match[
+                "upload_time"
+            ].strftime("%m/%d/%Y %I:%M %p")
+
+            move_case_to_finished(
+                ongoing_ws=ongoing,
+                finished_ws=finished,
+                case_id=case_id,
+                extra_fields={
+                    "Date Completed": date_completed,
+                },
+            )
+
+            moved_count += 1
+
+            print(
+                "MOVED:",
+                case_id,
+                "-",
                 row.get("Patient Name", ""),
             )
-            continue
+            print("Provider:", match["provider"])
+            print("Date Completed:", date_completed)
 
-        date_completed = match[
-            "upload_time"
-        ].strftime(
-            "%m/%d/%Y %I:%M %p"
-        )
-
-        move_case_to_finished(
-            ongoing_ws=ongoing,
-            finished_ws=finished,
-            case_id=case_id,
-            extra_fields={
-                "Date Completed": date_completed,
-            },
-        )
-
-        print(
-            "MOVED:",
-            case_id,
-            "-",
-            row.get(
-                "Patient Name",
-                "",
-            ),
-        )
-
-        print(
-            "Provider:",
-            match["provider"],
-        )
-
-        print(
-            "Date Completed:",
-            date_completed,
-        )
+    finally:
+        if lock is not None:
+            release(lock)
 
     # =====================================================
     # COMPLETE
@@ -1126,7 +1159,6 @@ def move_matches(dry_run=True):
     print("================================")
 
     print(
-        f"{len(matches_to_move)} "
-        "record(s) moved from "
+        f"{moved_count} record(s) moved from "
         "Ongoing to Finished."
     )

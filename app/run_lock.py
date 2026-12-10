@@ -48,9 +48,9 @@ def minutes_from_config(config, key="sweep_lock_stale_minutes", default=DEFAULT_
     """
     How many minutes old a lock must be before it is taken over, from the
     settings. Returns (minutes, problem). A missing value is the default and
-    no problem. A value that isn't a positive number is the default, with a
-    message, because a limit of zero or less would make every lock "old" and
-    switch the protection off.
+    no problem. A value that isn't a positive whole number is replaced with
+    the default and a warning message. Zero, negative, fractional,
+    and invalid values are rejected to preserve lock protection.
     """
     value = (config or {}).get(key)
     if value is None:
@@ -60,9 +60,10 @@ def minutes_from_config(config, key="sweep_lock_stale_minutes", default=DEFAULT_
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
         or value <= 0
+        or not float(value).is_integer()
     ):
         return default, (
-            f"{key} must be a positive number of minutes, not {value!r}, "
+            f"{key} must be a positive whole number of minutes, not {value!r}, "
             f"so {default} is used"
         )
     return value, None
