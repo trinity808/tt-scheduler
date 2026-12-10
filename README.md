@@ -245,11 +245,11 @@ Settings:
 - `base_folder`: local working folder for downloaded PDFs, local schedules, and processed PDFs.
 - `adult_age_cutoff`: age used to choose the adult or child report template.
 - `max_files_per_run`: maximum number of PDFs to process in one scheduler run.
-- `sweep_lock_stale_minutes`: how old, in minutes, a sweep's lock must be before the next live sweep assumes its owner died and takes it over. 15 if missing. Must be a positive number, or 15 is used and a warning is logged. See [Running the sweep](#running-the-sweep).
+- `sweep_lock_stale_minutes`: Lock timeout in minutes for the Comments sweep and the shared `pricing.lock` used by service pricing, screenshot matching, and manual case movement. Defaults to 15 minutes if missing or invalid. Must be a positive whole number.
 - `adult_template_path`: path to the adult DOCX template.
 - `child_template_path`: path to the child DOCX template.
 - `generated_docs_folder`: local folder for filled report documents.
-- `health_check.log_folder`: folder for scheduler logs, the sweep's included.
+- `health_check.log_folder`: folder for scheduler, Comments sweep, and service-pricing logs, including `pricing.log` and `pricing_error.log`.
 - `health_check.email_notifications_enabled`: turns failure emails on or off. Off by default.
 - `health_check.email_subject_prefix`: prefix added to failure email subjects.
 
@@ -707,8 +707,10 @@ The lock does not prevent manual Google Sheets edits or processes that do not ho
 
 Results are written to:
 
-- `logs/pricing.log`
-- `logs/pricing_error.log`
+- `pricing.log` — pricing activity and results.
+- `pricing_error.log` — errors and tracebacks.
+
+Both files are stored in the folder configured by `health_check.log_folder` in `config/settings.json`. The default folder is `logs/`.
 
 **Repeated PDFs**
 
@@ -897,7 +899,7 @@ It skips a case and says why, instead of guessing, when:
 - the claimant's folder has no image file anywhere inside it (`.png`, `.jpg`, `.jpeg`, `.heic` or `.webp`), which is normal for a provider who hasn't submitted yet. Any other file type doesn't count
 - more than one claimant folder matches, in which case it prints the candidates
 - the scheduled year isn't 2026 (see the limits below)
-- More than one case matches the same screenshot (all conflicting cases are skipped).
+- more than one case matches the same screenshot (all conflicting cases are skipped)
 
 A skipped case stays in Ongoing.
 

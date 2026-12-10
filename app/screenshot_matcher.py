@@ -41,12 +41,18 @@ import gspread
 from dotenv import load_dotenv
 
 from apis.dropbox_api import (
-    get_dropbox_client, 
+    get_dropbox_client,
     list_folder_entries,
 )
 from apis.dropbox_metadata import get_file_upload_time
 from app.sheet_case_mover import move_case_to_finished
-from app.run_lock import acquire, release, LockHeld
+from app.run_lock import (
+    acquire,
+    release,
+    LockHeld,
+    minutes_from_config,
+)
+from app.config_loader import load_config
 
 load_dotenv()
 
@@ -1072,10 +1078,24 @@ def move_matches(dry_run=True):
 
     try:
         try:
+            settings = load_config()
+        except Exception as error:
+            settings = {}
+            print(
+                f"Warning: Could not read config/settings.json "
+                f"({error}). Using default lock timeout."
+            )
+
+        minutes, problem = minutes_from_config(settings)
+
+        if problem:
+            print(f"Warning: {problem}")
+
+        try:
             lock = acquire(
                 "pricing.lock",
                 "screenshot-matcher-live",
-                15 * 60,
+                minutes * 60,
             )
         except LockHeld as error:
             print(

@@ -12,8 +12,8 @@ Preview by default. Use --live to write prices.
 A live run uses pricing.lock and verifies row identities before
 batch-writing the Price column.
 
-The pricing lock prevents overlapping pricing runs. Case movers
-must also coordinate with this lock for full concurrency safety.
+The pricing lock prevents overlapping pricing runs and coordinates
+with screenshot matching and manual case movement.
 """
 
 import argparse
@@ -24,7 +24,12 @@ from pathlib import Path
 
 from gspread.utils import rowcol_to_a1
 
-from app.run_lock import LockHeld, acquire, release
+from app.run_lock import (
+    LockHeld,
+    acquire,
+    release,
+    minutes_from_config,
+)
 from app.config_loader import load_config
 from app.sheet_client import (
     calculate_service_price,
@@ -37,11 +42,8 @@ from app.sheet_client import (
 PRICE_LOCK = "pricing.lock"
 
 
-def setup_pricing_logger(settings=None):
+def setup_pricing_logger(settings):
     """Create a dedicated logger for pricing runs."""
-    if settings is None:
-        settings = load_config()
-
     log_dir = Path(
         settings.get("health_check", {}).get("log_folder", "logs")
     )
@@ -314,12 +316,29 @@ def main(argv=None, spreadsheet=None, pause=None):
     )
 
     args = parser.parse_args(argv)
-    settings = load_config()
+
+    config_problem = None
+    try:
+        settings = load_config()
+    except Exception as error:
+        settings = {}
+        config_problem = error
+
     logger = setup_pricing_logger(settings)
 
-    lock_stale_seconds = (
-        int(settings.get("sweep_lock_stale_minutes", 15)) * 60
-    )
+    if config_problem is not None:
+        logger.warning(
+            "Could not read config/settings.json (%s), so the default log "
+            "folder is used.",
+            config_problem,
+        )
+
+    minutes, problem = minutes_from_config(settings)
+
+    if problem:
+        logger.warning(problem)
+
+    lock_stale_seconds = minutes * 60
 
     lock = None
     exit_code = 0
@@ -357,7 +376,16 @@ def main(argv=None, spreadsheet=None, pause=None):
 
     except Exception as error:
         logger.exception("Pricing failed")
-        print(f"Pricing failed: {error}", file=sys.stderr)
+
+        log_dir = Path(
+            settings.get("health_check", {}).get("log_folder", "logs")
+        )
+        error_log = log_dir / "pricing_error.log"
+
+        print(
+            f"Pricing failed: {error} (details in {error_log})",
+            file=sys.stderr,
+        )
         return 2
 
     finally:

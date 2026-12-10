@@ -376,3 +376,168 @@ def test_row_movement_aborts_before_batch_write():
 
     assert ongoing.batch_calls == []
     assert ongoing.writes == []
+
+@pytest.mark.parametrize("live", [False, True])
+def test_duplicate_case_ids_fail_before_calculation(monkeypatch, live):
+    """Duplicate Case IDs must fail before calculating or writing."""
+    from app import update_service_prices as pricing
+
+    ongoing = ReadOnlyWorksheet([
+        ["Case ID", "Services Requested", "Price"],
+        ["100", "1. 90791", ""],
+        [" 100 ", "1. 96101-WISC-V", ""],
+    ])
+
+    def must_not_calculate(*args, **kwargs):
+        raise AssertionError("Pricing started before duplicate validation")
+
+    monkeypatch.setattr(
+        pricing, "calculate_service_price", must_not_calculate
+    )
+
+    with pytest.raises(ValueError, match="Duplicate Case IDs"):
+        run_pricing(
+            sample_spreadsheet(ongoing=ongoing),
+            live=live,
+            logger=logger(),
+        )
+
+    assert ongoing.writes == []
+
+
+def test_main_failure_prints_error_and_logs_traceback(
+    monkeypatch, tmp_path, capsys
+):
+    """Fatal errors must reach stderr and the configured error log."""
+    from app import update_service_prices as pricing
+
+    monkeypatch.setattr(
+        pricing,
+        "load_config",
+        lambda: {
+            "health_check": {"log_folder": str(tmp_path)}
+        },
+    )
+
+    def fail_pricing(*args, **kwargs):
+        raise ValueError("Missing column: Price")
+
+    monkeypatch.setattr(pricing, "run_pricing", fail_pricing)
+
+    result = pricing.main(
+        argv=[],
+        spreadsheet=object(),
+        pause=False,
+    )
+
+    assert result == 2
+
+    error_output = capsys.readouterr().err
+    assert "Pricing failed: Missing column: Price" in error_output
+    assert str(tmp_path / "pricing_error.log") in error_output
+
+    error_log = (tmp_path / "pricing_error.log").read_text()
+    assert "Traceback" in error_log
+    assert "Missing column: Price" in error_log
+
+
+def test_pricing_logger_uses_configured_folder(tmp_path):
+    """Both pricing logs must use health_check.log_folder."""
+    from app.update_service_prices import setup_pricing_logger
+
+    settings = {
+        "health_check": {
+            "log_folder": str(tmp_path),
+        }
+    }
+
+    pricing_logger = setup_pricing_logger(settings)
+    pricing_logger.info("Custom pricing log folder test")
+    pricing_logger.error("Custom pricing error log test")
+
+    normal_log = tmp_path / "pricing.log"
+    error_log = tmp_path / "pricing_error.log"
+
+    assert normal_log.exists()
+    assert error_log.exists()
+
+    assert "Custom pricing log folder test" in normal_log.read_text()
+    assert "Custom pricing error log test" in error_log.read_text()
+
+
+@pytest.mark.parametrize(
+    "configured_value,expected_seconds",
+    [
+        (30, 1800),
+        (0, 900),
+        (-5, 900),
+        (0.5, 900),
+        (None, 900),
+        (True, 900),
+        ("invalid", 900),
+    ],
+)
+def test_main_uses_validated_lock_timeout(
+    monkeypatch, tmp_path, configured_value, expected_seconds
+):
+    """Live pricing must use the validated settings-based timeout."""
+    from app import update_service_prices as pricing
+
+    settings = {
+        "health_check": {"log_folder": str(tmp_path)},
+        "sweep_lock_stale_minutes": configured_value,
+    }
+
+    monkeypatch.setattr(pricing, "load_config", lambda: settings)
+    monkeypatch.setattr(pricing, "run_pricing", lambda *args: 0)
+
+    received = []
+    fake_lock = object()
+
+    def fake_acquire(filename, mode, stale_seconds):
+        received.append((filename, mode, stale_seconds))
+        return fake_lock
+
+    monkeypatch.setattr(pricing, "acquire", fake_acquire)
+    monkeypatch.setattr(pricing, "release", lambda lock: True)
+
+    result = pricing.main(
+        argv=["--live"],
+        spreadsheet=object(),
+        pause=False,
+    )
+
+    assert result == 0
+    assert received == [
+        ("pricing.lock", "live", expected_seconds)
+    ]
+
+
+def test_missing_config_uses_defaults_and_logs_warning(
+    monkeypatch, tmp_path
+):
+    """Unreadable settings must not crash the pricing command."""
+    from app import update_service_prices as pricing
+
+    monkeypatch.chdir(tmp_path)
+
+    def missing_config():
+        raise FileNotFoundError("settings.json not found")
+
+    monkeypatch.setattr(pricing, "load_config", missing_config)
+    monkeypatch.setattr(pricing, "run_pricing", lambda *args: 0)
+
+    result = pricing.main(
+        argv=[],
+        spreadsheet=object(),
+        pause=False,
+    )
+
+    assert result == 0
+
+    log_file = tmp_path / "logs" / "pricing.log"
+    assert log_file.exists()
+
+    log_text = log_file.read_text()
+    assert "Could not read config/settings.json" in log_text
+    assert "default log folder" in log_text

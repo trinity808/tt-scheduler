@@ -18,6 +18,10 @@ import logging
 
 import pytest
 
+import builtins
+import runpy
+import warnings
+
 from app.sheet_case_mover import (
     build_finished_row,
     find_rows_in_finished,
@@ -499,3 +503,74 @@ def test_a_normal_move_logs_nothing(caplog):
     with caplog.at_level(logging.WARNING, logger="app.sheet_case_mover"):
         move_case_to_finished(ongoing, finished, "111")
     assert caplog.records == []
+
+
+@pytest.mark.parametrize(
+    "configured_value, expected_seconds",
+    [
+        (30, 1800),
+        (0, 900),
+        (None, 900),
+    ],
+)
+def test_manual_mover_uses_configured_lock_timeout(
+    monkeypatch, configured_value, expected_seconds
+):
+    """Manual case movement uses the validated shared lock timeout."""
+
+    from app import config_loader, run_lock, sheet_client
+    from app import sheet_case_mover
+
+    settings = {
+        "sweep_lock_stale_minutes": configured_value
+    }
+
+    monkeypatch.setattr(config_loader, "load_config", lambda: settings)
+
+    class FakeClient:
+        def __init__(self):
+            self.sheets = {
+                "Ongoing": FakeWorksheet([
+                    ["Case ID", "Price"],
+                    ["100", "217"],
+                ]),
+                "Finished": FakeWorksheet([
+                    ["Case ID", "Price"],
+                ]),
+            }
+
+        def worksheet(self, name):
+            return self.sheets[name]
+
+    monkeypatch.setattr(
+        sheet_client, "get_client", lambda: FakeClient()
+    )
+
+    monkeypatch.setattr(
+        builtins, "input", lambda prompt="": "100"
+    )
+
+    received = []
+    fake_lock = object()
+
+    def fake_acquire(filename, mode, stale_seconds):
+        received.append((filename, mode, stale_seconds))
+        return fake_lock
+
+    monkeypatch.setattr(run_lock, "acquire", fake_acquire)
+    monkeypatch.setattr(run_lock, "release", lambda lock: True)
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r".*found in sys.modules after import.*",
+            category=RuntimeWarning,
+        )
+        runpy.run_module(
+            "app.sheet_case_mover",
+            run_name="__main__",
+        )
+
+    assert received == [
+        ("pricing.lock", "manual-case-move", expected_seconds)
+    ]
