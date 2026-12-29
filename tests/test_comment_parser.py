@@ -416,3 +416,60 @@ def test_every_flagged_entry_states_outcome_and_reason():
     for entry in parsed.unrecognized_lines:
         assert entry.rstrip().endswith(")"), f"no reason attached: {entry!r}"
         assert "(skipped:" in entry or "(applied:" in entry, f"no outcome stated: {entry!r}"
+
+        
+# --- Attendance ----------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["showed", "Showed", "  SHOWED  ", "showed up"])
+def test_showed_is_read_without_a_flag(text):
+    parsed = parse(text)
+    assert parsed.attendance == "showed"
+    assert_clean(parsed)
+
+
+@pytest.mark.parametrize(
+    "text", ["no showed", "No Showed", "no-showed", "no show", "No-Show", "noshow"]
+)
+def test_no_showed_is_read_as_no_show_not_showed(text):
+    parsed = parse(text)
+    assert parsed.attendance == "no-show"
+    assert_clean(parsed)
+
+
+def test_attendance_sits_alongside_other_fields():
+    parsed = parse("Provider: Dr. Shelton\nno showed\nAdd: wiat")
+    assert parsed.provider == "Dr. Shelton"
+    assert parsed.service_changes == [add(WIAT)]
+    assert parsed.attendance == "no-show"
+    assert_clean(parsed)
+
+
+def test_attendance_after_a_semicolon():
+    parsed = parse("Provider: Dr. Shelton; showed")
+    assert parsed.attendance == "showed"
+    assert_clean(parsed)
+
+
+def test_no_attendance_line_means_not_marked():
+    parsed = parse("Provider: Dr. Shelton")
+    assert parsed.attendance is None
+    assert_clean(parsed)
+
+
+def test_same_word_twice_is_fine():
+    parsed = parse("showed\nshowed")
+    assert parsed.attendance == "showed"
+    assert_clean(parsed)
+
+
+def test_both_words_are_flagged_and_left_unset():
+    parsed = parse("showed\nno showed")
+    assert parsed.attendance is None
+    assert_single_flag(parsed, "both are in this comment")
+
+
+def test_attendance_with_extra_words_is_flagged_not_guessed():
+    parsed = parse("no showed, called to r/s")
+    assert parsed.attendance is None
+    assert_single_flag(parsed, "not in 'Field: value' format")

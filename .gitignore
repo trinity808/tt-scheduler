@@ -14,6 +14,7 @@ scope.pdf
 scheduler.lock
 sweep.lock
 reminders.lock
+pricing.lock
 
 # Legacy dedup state file — state_manager.py is currently unused,
 # but never commit this if it starts getting created again

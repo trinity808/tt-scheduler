@@ -30,6 +30,14 @@ applied, but the other pairs still go through.
 There is no Remove: per OA, tests are only ever added or changed,
 never removed.
 
+Attendance: OA types "showed" or "no showed" on a line of its own, the
+same day as the exam. These are the one kind of line that needs no
+"Key:" in front. A few spellings are accepted (see ATTENDANCE_WORDS);
+anything else, like "no showed, called to r/s", is flagged rather than
+guessed at. Both words in one comment is also flagged, and attendance
+is left unset, since the two disagree. Red text OA uses for alerts is
+formatting, not text, so it never affects this.
+
 The lookup is optional. Provider and Psychometrist parse without one;
 Add and Change lines are flagged as "services list not loaded" if none
 is given.
@@ -75,6 +83,7 @@ class ParsedComment:
     psychometrist: str = None
     service_changes: list = field(default_factory=list)
     unrecognized_lines: list = field(default_factory=list)
+    attendance: str = None  # "showed", "no-show", or None if not marked
 
 
 # --- Field handlers ---------------------------------------------------
@@ -191,6 +200,27 @@ _KEY_SUGGESTIONS = {
 }
 
 
+# Attendance lines OA types, matched after lowercasing, turning hyphens
+# into spaces and collapsing spaces. "no showed" is its own entry, not
+# a line that happens to contain "showed", so it can't be misread.
+SHOWED = "showed"
+NO_SHOW = "no-show"
+ATTENDANCE_WORDS = {
+    "showed": SHOWED,
+    "showed up": SHOWED,
+    "no showed": NO_SHOW,
+    "no show": NO_SHOW,
+    "noshow": NO_SHOW,
+    "noshowed": NO_SHOW,
+}
+
+
+def _attendance_word(line):
+    """SHOWED or NO_SHOW if the whole line is an attendance word, else None."""
+    normalized = " ".join(line.lower().replace("-", " ").split())
+    return ATTENDANCE_WORDS.get(normalized)
+
+
 # A word followed by a colon, e.g. "Add:" or "Notes:". A letter must
 # come first, so a time like "1:30" doesn't count.
 _EMBEDDED_FIELD = re.compile(r"[A-Za-z+][\w+]*\s*:")
@@ -222,6 +252,7 @@ def _unknown_key_message(line, key):
 def parse_comment(comment_text, lookup=None):
     result = ParsedComment()
     seen_keys = set()
+    attendance_seen = []
 
     if not comment_text:
         return result
@@ -230,6 +261,11 @@ def parse_comment(comment_text, lookup=None):
     for line in re.split(r"[\r\n;]+", comment_text):
         line = line.strip()
         if not line:
+            continue
+
+        attendance = _attendance_word(line)
+        if attendance:
+            attendance_seen.append(attendance)
             continue
 
         if ":" not in line:
@@ -271,6 +307,14 @@ def parse_comment(comment_text, lookup=None):
                 )
             seen_keys.add(normalized_key)
 
+    if len(set(attendance_seen)) == 1:
+        result.attendance = attendance_seen[0]
+    elif attendance_seen:
+        result.unrecognized_lines.append(
+            "showed / no showed  (skipped: both are in this comment, "
+            "keep only the one that's right)"
+        )
+    
     return result
 
 

@@ -37,6 +37,7 @@ The project also has a newer second part: tracking each case in a Google Sheet. 
 - Resolves short test names such as `wms` or `wisc` into full service codes through a `Services` tab, and applies `Add:` and `Change:` lines to the case's Services Requested cell, marking each added or swapped test. Unknown or ambiguous names, and changes that don't fit the case, are flagged.
 - Flags problems directly on the sheet, with a note and, for cases, a colored cell, and prints a plain-language report after each run. The sweep previews by default and only writes with `--live`.
 - Moves a finished case from the `Ongoing` tab to the `Finished` tab.
+- Reads OA's attendance words (`showed` / `no showed`) in the Comments column and moves no-shows from `Ongoing` to a `No-Shows` tab, with the date they were marked. Cases still not marked a day after the exam are listed. This is a separate command and previews by default.
 - Finds the screenshot a provider has submitted for each open case in Dropbox, and moves the case to the `Finished` tab with the screenshot's time as its completion date. This is a separate command and previews by default.
 - Saves each case's original list of tests as hidden data on its row when the case is added.
 - Recalculates case prices using every service in `Services Requested` and the corresponding prices in the `Services` tab. This is a separate command that previews by default and updates only the `Price` column with `--live`. Cases are checked even when their Comments cell is empty.
@@ -59,6 +60,8 @@ The project also has a newer second part: tracking each case in a Google Sheet. 
 │   ├── file_utils.py             # Unused, kept from the original project
 │   ├── health_monitor.py         # Logging, startup checks, email alerts
 │   ├── mail_sender.py            # Microsoft Graph: sign in and send one email
+│   ├── no_show_check.py          # python -m app.no_show_check: moves no-shows to No-Shows (--live), lists unmarked cases
+│   ├── no_show_mover.py          # Moves a no-show case from Ongoing to No-Shows
 │   ├── ongoing_row_mapper.py     # Maps an extracted PDF to an Ongoing row, adds or updates it
 │   ├── pdf_extractor.py          # PDF parsing and data extraction
 │   ├── reminder_rules.py         # Dr.'s reminder schedule: when each goes out, and what it says
@@ -521,6 +524,12 @@ Case ID | Patient Name | Phone | DOB | Adult | Child | Date & Time | Services Re
 Case ID | Patient Name | Phone | Psychometrist | Provider | Price | Payment Status | Date Completed
 ```
 
+**No-Shows**: one row per missed appointment. A rescheduled client keeps the same Case ID, so the same case can appear more than once, on different dates.
+
+```text
+Case ID | Patient Name | Phone | DOB | Adult | Child | Date & Time | Services Requested | Allegations | Psychometrist | Psychometrist Email | Provider | Provider Email | Price | Comments | Date Marked
+```
+
 **Services**: the list of tests, used to turn short names into full codes.
 
 ```text
@@ -533,6 +542,7 @@ The code finds columns by their header name, not their position, so columns can 
 |---|---|
 | Ongoing | `Case ID` everywhere. `Provider`, `Psychometrist`, and `Comments` for the sweep. `Services Requested` for applying test changes (without it the sweep still runs, and says test changes can't be applied). The other headers are filled from the PDF if present and left blank if not. |
 | Finished | `Case ID`. Any header that also exists in Ongoing is copied across. `Payment Status` and `Date Completed` are filled only by whatever moves the case, and are blank otherwise. |
+| No-Shows | `Case ID`, `Date & Time`, and `Date Marked`. Any header that also exists in Ongoing is copied across. `Date Marked` is the day the no-show check moved the case. |
 | Services | `Code` and `Aliases` are required by the Comments sweep. `Name` supplies test descriptions and may be blank. The separate pricing command requires `Code` and `Price` to calculate case totals. |
 
 These columns are a draft and may change. If you rename or remove one, search the repository for the header's name to find what uses it, for example `git grep -n "Payment Status"`.
@@ -722,6 +732,8 @@ Add:
 Change:
 ```
  
+**Attendance.** On the day of the exam, put `showed` or `no showed` on a line of its own. These are the only lines that need no `Field:` in front. `no show` and `no-show` work too, and capitalization doesn't matter. Keep anything else, such as the reason for a reschedule, on a different line: `no showed, called to r/s` is flagged rather than guessed at. Writing both words in one comment is flagged too. A case marked `no showed` is moved to the No-Shows tab the next time the no-show check runs. See [Tracking no-shows](#tracking-no-shows).
+
 Tests are written by short name, such as `wms`, `WISC-V`, or `Psychiatric Exam`. Spaces, capitalization, and punctuation don't matter. A name that isn't in the Services tab, or that matches two tests, is flagged so it can be corrected.
  
 `Price:` and `+Service:`, from an earlier draft of this format, are no longer recognized.
@@ -951,6 +963,32 @@ It refuses, changing nothing and leaving the case in Ongoing, when the Finished 
 - **The case is in Finished more than once,** for example from a move that was retried before this was fixed. The error names the rows. Remove the extras first.
 
 The case's stored original tests are deleted with its Ongoing row, since the case no longer needs them.
+
+### Tracking no-shows
+
+OA marks attendance in the Comments cell on the day of the exam, with `showed` or `no showed` on a line of its own (see [Comments format](#comments-format)). Dr. Shelton asked for all no-shows to be kept in one place, their own tab, so a monthly list can be pulled from it.
+
+```bash
+python -m app.no_show_check          # preview, changes nothing
+python -m app.no_show_check --live   # move no-shows for real
+```
+
+For each case in Ongoing:
+
+| Comment says | What happens |
+|---|---|
+| `no showed` | The case moves to the No-Shows tab, with `Date Marked` set to the day the check ran. |
+| `showed` | Nothing. The case stays in Ongoing until its screenshot moves it to Finished. |
+| Neither, a day or more after the exam | Listed as "not marked" in the report, so OA can check it. It is never treated as showed. |
+| Neither, exam today or later | Nothing yet. |
+
+Days are counted in Arizona time. The report also lists cases whose exam date can't be read. Unmarked cases are only listed, not highlighted, because the sweep owns the Comments cell's highlight.
+
+A rescheduled client keeps the same Case ID, so a case can no-show more than once. Each missed appointment gets its own No-Shows row. A row counts as the same no-show only when both its `Case ID` and its `Date & Time` match.
+
+The move writes to No-Shows before it deletes from Ongoing, like the Finished move. If it is interrupted, running the check again finds the matching No-Shows row, adds no second one, and only removes the case from Ongoing. It refuses, changing nothing, if a case is in Ongoing more than once, or if the No-Shows tab is missing or lacks one of its needed columns. One case that can't be moved doesn't stop the others.
+
+Run it after the sweep and before reminders, so a no-show leaves Ongoing before a reminder can go out for it. A live run takes `pricing.lock`, the same lock as the screenshot matcher and the manual Finished move, so two of them can't move rows out of Ongoing at once. Previews take no lock. Nothing runs this check automatically yet.
 
 ### Stored original tests
 
