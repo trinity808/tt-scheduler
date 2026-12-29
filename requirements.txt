@@ -5,4 +5,3 @@ python-docx
 gspread
 requests
 tzdata  # timezone data for zoneinfo on Windows (America/Phoenix)
-PyMuPDF

@@ -27,7 +27,10 @@ def main():
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Write billing totals to Google Sheets.",
+        help=(
+            "Write billing totals to Google Sheets. "
+            "Without this flag, no worksheet changes are made."
+        ),
     )
 
     args = parser.parse_args()

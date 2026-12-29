@@ -1,21 +1,21 @@
-
-"""Calculate daily billing totals from Dropbox PDF filenames and contents."""
+"""Calculate daily billing totals from Dropbox PDFs."""
 
 import logging
 import os
 import re
+import gspread
+
 from collections import defaultdict
-from datetime import datetime
-from decimal import Decimal
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-import gspread
 from dotenv import load_dotenv
 from dropbox.files import FileMetadata
 
 from apis.dropbox_api import get_dropbox_client
-from app.billing_pdf_reader import read_billing_pdf_amount
 from app.sheet_client import get_client
+from app.billing_pdf_reader import read_billing_pdf_amount
 
 load_dotenv()
 
@@ -30,6 +30,7 @@ BILLING_FILENAME_PATTERN = re.compile(
 BILLING_AMOUNT_PATTERN = re.compile(
     r"^\$?(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)$"
 )
+
 
 
 def parse_billing_filename(filename):
@@ -73,11 +74,19 @@ def parse_billing_filename(filename):
             f"Invalid billing amount: {filename}"
         )
 
+    # Reject ambiguous filenames containing an amount
+    # followed by additional text.
+    if re.match(r"^[+-]?\s*\$?\s*\d", content):
+        raise ValueError(
+            f"Ambiguous billing amount or comment: {filename}"
+        )
+
     return billing_date, None, content
 
 
+
 def list_billing_pdfs(dbx, folder):
-    """Yield PDF filenames and paths recursively, including paginated results."""
+    """Yield PDF filenames recursively, including paginated results."""
     result = dbx.files_list_folder(
         folder,
         recursive=True,
@@ -94,15 +103,55 @@ def list_billing_pdfs(dbx, folder):
 
         result = dbx.files_list_folder_continue(result.cursor)
 
-
-def calculate_billing_totals():
-    """Combine billing amounts and comments from both doctors."""
-    dbx = get_dropbox_client()
+def get_billing_folders():
+    """Load and validate configured Dropbox billing folders."""
+    raw_folders = os.getenv("DROPBOX_BILLING_FOLDERS", "")
 
     folders = [
-        os.environ["DROPBOX_BILLING_SHELTON_FOLDER"],
-        os.environ["DROPBOX_BILLING_NGUYEN_FOLDER"],
+        folder.strip().rstrip("/")
+        for folder in raw_folders.split(",")
+        if folder.strip()
     ]
+
+    if not folders:
+        raise ValueError(
+            "Missing required environment variable: "
+            "DROPBOX_BILLING_FOLDERS"
+        )
+
+    if any(not folder.startswith("/") for folder in folders):
+        raise ValueError(
+            "Billing folders must be non-root absolute Dropbox paths."
+        )
+
+    normalized_folders = [
+        folder.casefold()
+        for folder in folders
+    ]
+
+    if len(normalized_folders) != len(set(normalized_folders)):
+        raise ValueError(
+            "DROPBOX_BILLING_FOLDERS contains duplicate folders."
+        )
+
+    for index, folder in enumerate(normalized_folders):
+        for other in normalized_folders[index + 1:]:
+            if (
+                folder.startswith(other + "/")
+                or other.startswith(folder + "/")
+            ):
+                raise ValueError(
+                    "DROPBOX_BILLING_FOLDERS contains "
+                    "overlapping folders."
+                )
+
+    return folders
+
+def calculate_billing_totals():
+    """Combine billing amounts and comments from configured folders."""
+    dbx = get_dropbox_client()
+
+    folders = get_billing_folders()
 
     totals = defaultdict(lambda: Decimal("0.00"))
     comments = defaultdict(list)
@@ -118,12 +167,12 @@ def calculate_billing_totals():
                     parse_billing_filename(filename)
                 )
 
-            except ValueError:
-                invalid_files.append((folder, filename))
+            except ValueError as exc:
+                invalid_files.append((file_path, str(exc)))
                 logger.warning(
-                    "Invalid billing filename: %s/%s",
-                    folder,
-                    filename,
+                    "Invalid billing filename: %s (%s)",
+                    file_path,
+                    exc,
                 )
                 continue
 
@@ -169,9 +218,15 @@ def calculate_billing_totals():
                     comments[billing_date].append(comment)
 
     if invalid_files:
+        details = "\n".join(
+            f"  - {file_path}: {reason}"
+            for file_path, reason in invalid_files
+        )
+
         raise ValueError(
             f"{len(invalid_files)} billing PDF(s) could not "
-            "be parsed. Billing summary was not updated."
+            "be parsed. Billing summary was not updated.\n"
+            f"Invalid files:\n{details}"
         )
 
     # Do not publish partial amounts for dates with failed
@@ -189,15 +244,99 @@ def calculate_billing_totals():
         dict(sorted(comments.items())),
     )
 
+def date_to_sheet_serial(billing_date):
+    """Convert a date to a Google Sheets date serial."""
+    return (billing_date - date(1899, 12, 30)).days
+
+def parse_sheet_amount(raw_amount):
+    """Convert an existing worksheet price to Decimal."""
+    if raw_amount is None:
+        return None
+
+    cleaned = str(raw_amount).strip()
+
+    if not cleaned:
+        return None
+
+    cleaned = cleaned.replace("$", "").replace(",", "")
+
+    try:
+        amount = Decimal(cleaned)
+    except InvalidOperation as exc:
+        raise ValueError(
+            f"Invalid worksheet amount: {raw_amount!r}"
+        ) from exc
+
+    if not amount.is_finite():
+        raise ValueError(
+            f"Invalid worksheet amount: {raw_amount!r}"
+        )
+
+    return amount
+
+def parse_sheet_date(raw_date):
+    """Normalize supported billing worksheet date formats."""
+    raw_date = raw_date.strip()
+
+    if not raw_date:
+        return None
+
+    if raw_date.casefold() in {
+        "total",
+        "grand total",
+        "subtotal",
+    }:
+        return None
+
+    date_formats = (
+        "%m/%d/%Y",
+        "%m/%d/%y",
+        "%m.%d.%Y",
+        "%Y-%m-%d",
+        "%b %d, %Y",
+        "%B %d, %Y",
+        "%A, %B %d, %Y",
+        "%a, %b %d, %Y",
+    )
+
+    for date_format in date_formats:
+        try:
+            return datetime.strptime(
+                raw_date, date_format
+            ).date()
+        except ValueError:
+            continue
+
+    raise ValueError(
+        f"Unsupported billing date format: {raw_date!r}"
+    )
 
 def update_billing_sheet(totals, comments, dry_run=True):
     """Update billing amounts and preserve unresolved comments."""
 
-    billing_id = os.environ["BILLING_GOOGLE_SHEETS_ID"]
-    original_id = os.environ["GOOGLE_SHEETS_ID"]
-    worksheet_name = os.environ["BILLING_WORKSHEET_NAME"]
+    billing_id = os.getenv("BILLING_GOOGLE_SHEETS_ID", "").strip()
+    original_id = os.getenv("GOOGLE_SHEETS_ID", "").strip()
+    worksheet_name = os.getenv("BILLING_WORKSHEET_NAME", "").strip()
 
-    if not billing_id.strip() or billing_id == original_id:
+    required_settings = {
+        "BILLING_GOOGLE_SHEETS_ID": billing_id,
+        "GOOGLE_SHEETS_ID": original_id,
+        "BILLING_WORKSHEET_NAME": worksheet_name,
+    }
+
+    missing_settings = [
+        name
+        for name, value in required_settings.items()
+        if not value
+    ]
+
+    if missing_settings:
+        raise ValueError(
+            "Missing required environment variables: "
+            + ", ".join(missing_settings)
+        )
+
+    if billing_id == original_id:
         raise ValueError(
             "Billing spreadsheet must be different from "
             "the original scheduling spreadsheet."
@@ -224,6 +363,7 @@ def update_billing_sheet(totals, comments, dry_run=True):
     comment_col = headers.index("unresolved") + 1
 
     existing_dates = {}
+    summary_rows = []
 
     for row_number, row in enumerate(rows[1:], start=2):
 
@@ -231,59 +371,79 @@ def update_billing_sheet(totals, comments, dry_run=True):
             continue
 
         raw_date = row[date_col - 1].strip()
-
-        if not raw_date:
+        if raw_date.casefold() in {
+            "total",
+            "grand total",
+            "subtotal",
+        }:
+            summary_rows.append(row_number)
             continue
 
-        billing_date = None
-
-        for date_format in (
-            "%m/%d/%Y",
-            "%m.%d.%Y",
-            "%Y-%m-%d",
-        ):
-            try:
-                billing_date = datetime.strptime(
-                    raw_date, date_format
-                ).date()
-                break
-            except ValueError:
-                continue
+        try:
+            billing_date = parse_sheet_date(raw_date)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid date in billing row "
+                f"{row_number}: {raw_date!r}. "
+                "Billing summary was not updated."
+            ) from exc
 
         if billing_date is None:
-            logger.warning(
-                "Skipping invalid date in billing row %s: %s",
-                row_number,
-                raw_date,
-            )
             continue
 
         if billing_date in existing_dates:
+            previous_row = existing_dates[billing_date]
+
             raise ValueError(
-                f"Duplicate billing date: {raw_date}"
+                f"Duplicate billing date: "
+                f"{billing_date.strftime('%m/%d/%Y')} "
+                f"in rows {previous_row} and {row_number}. "
+                "Billing summary was not updated."
             )
 
         existing_dates[billing_date] = row_number
-
     all_dates = sorted(set(totals) | set(comments))
+    new_dates = set(all_dates) - set(existing_dates)
+
+    if summary_rows and new_dates:
+        raise ValueError(
+            f"Summary rows found at worksheet rows "
+            f"{summary_rows}. Cannot safely insert new "
+            "billing dates below summary rows. "
+            "Billing summary was not updated."
+        )
 
     if not all_dates:
         print("No billing records found. No changes made.")
         return
 
     updates = []
+    date_formats = []
     next_row = len(rows) + 1
 
     for billing_date in all_dates:
 
+        updates_before = len(updates)
         formatted_date = billing_date.strftime("%m/%d/%Y")
         existing_comment = ""
+        existing_amount = None
 
         if billing_date in existing_dates:
             row_number = existing_dates[billing_date]
             action = "UPDATE"
 
             row = rows[row_number - 1]
+
+            if len(row) >= price_col:
+                try:
+                    existing_amount = parse_sheet_amount(
+                        row[price_col - 1]
+                    )
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Invalid price in billing row "
+                        f"{row_number}: {row[price_col - 1]!r}"
+                    ) from exc
 
             if len(row) >= comment_col:
                 existing_comment = row[comment_col - 1]
@@ -293,27 +453,58 @@ def update_billing_sheet(totals, comments, dry_run=True):
             next_row += 1
             action = "INSERT"
 
+            date_cell = gspread.utils.rowcol_to_a1(
+                row_number, date_col
+            )
+
             updates.append({
-                "range": gspread.utils.rowcol_to_a1(
-                    row_number, date_col
-                ),
-                "values": [[formatted_date]],
+                "range": date_cell,
+                "values": [[date_to_sheet_serial(billing_date)]],
             })
 
-        print(f"{action} | {formatted_date}")
+            date_formats.append({
+                "range": date_cell,
+                "format": {
+                    "numberFormat": {
+                        "type": "DATE",
+                        "pattern": "MM/dd/yyyy",
+                    }
+                },
+            })
 
-        # Update the amount only when a billing amount exists.
+        # Update the amount only when it has changed.
         if billing_date in totals:
             amount = totals[billing_date]
 
-            updates.append({
-                "range": gspread.utils.rowcol_to_a1(
-                    row_number, price_col
-                ),
-                "values": [[float(amount)]],
-            })
+            if existing_amount == amount:
+                print(
+                    f"  Total Price: Unchanged (${amount:,.2f})"
+                )
 
-            print(f"  Total Price: ${amount:,.2f}")
+            else:
+                updates.append({
+                    "range": gspread.utils.rowcol_to_a1(
+                        row_number, price_col
+                    ),
+                    "values": [[float(amount)]],
+                })
+
+                if existing_amount is None:
+                    print(f"  Total Price: ${amount:,.2f}")
+                else:
+                    logger.warning(
+                        "Existing billing price differs from "
+                        "Dropbox total for %s: $%s -> $%s",
+                        formatted_date,
+                        existing_amount,
+                        amount,
+                    )
+
+                    print(
+                        f"  Total Price: "
+                        f"${existing_amount:,.2f} -> "
+                        f"${amount:,.2f}"
+                    )
 
         else:
             print("  Total Price: Unchanged")
@@ -355,6 +546,12 @@ def update_billing_sheet(totals, comments, dry_run=True):
             else:
                 print("  unresolved: No new comments")
 
+        if len(updates) == updates_before:
+            action = "UNCHANGED"
+
+        print(f"{action} | {formatted_date}")
+        print()
+
     if dry_run:
         print("\nDry run complete. No changes made.")
         return
@@ -366,6 +563,9 @@ def update_billing_sheet(totals, comments, dry_run=True):
             worksheet.add_rows(
                 required_rows - worksheet.row_count
             )
+
+        if date_formats:
+            worksheet.batch_format(date_formats)
 
         worksheet.batch_update(
             updates,
