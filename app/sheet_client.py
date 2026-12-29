@@ -32,10 +32,33 @@ SHEET_ID = os.getenv("GOOGLE_SHEETS_ID")
 SERVICE_ACCOUNT_FILE = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE")
 
 
-def get_client():
-    gc = gspread.service_account(filename=SERVICE_ACCOUNT_FILE)
-    return gc.open_by_key(SHEET_ID)
+def get_client(spreadsheet_id=None):
+    """
+    Open a Google spreadsheet using the shared service account.
 
+    Defaults to the original scheduling spreadsheet unless
+    a different spreadsheet ID is explicitly provided.
+    """
+    target_sheet_id = (
+        SHEET_ID if spreadsheet_id is None else spreadsheet_id
+    )
+
+    if not target_sheet_id or not target_sheet_id.strip():
+        raise ValueError(
+            "Google spreadsheet ID is not configured"
+        )
+
+    if not SERVICE_ACCOUNT_FILE or not SERVICE_ACCOUNT_FILE.strip():
+        raise ValueError(
+            "Missing required environment variable: "
+            "GOOGLE_SERVICE_ACCOUNT_FILE"
+        )
+
+    gc = gspread.service_account(
+        filename=SERVICE_ACCOUNT_FILE
+    )
+
+    return gc.open_by_key(target_sheet_id.strip())
 
 def get_header_map(worksheet):
     """

@@ -50,6 +50,8 @@ The project also has a newer second part: tracking each case in a Google Sheet. 
 │   └── dropbox_metadata.py       # When Dropbox received a file (server time, UTC)
 ├── app/
 │   ├── apply_comment_updates.py  # The sweep: applies OA's comments, test changes included, to the Ongoing tab (run_sweep, and the command line)
+│   ├── billing_pdf_reader.py     # Extracts billing totals from PDF contents
+│   ├── billing_summary.py        # Aggregates daily billing totals and updates the billing spreadsheet
 │   ├── case_metadata.py          # Saves each case's original test list as hidden data on its row (the rules)
 │   ├── comment_parser.py         # Parses the Comments column format
 │   ├── config_loader.py          # Loads config/settings.json
@@ -89,6 +91,7 @@ The project also has a newer second part: tracking each case in a Google Sheet. 
 │   ├── legacy_setup_notes.md               # Notes kept from the original project's setup guide
 │   └── manual_check_apply_test_changes.md  # Step-by-step checks to run after changing the sweep
 ├── scripts/
+│   ├── check_billing_summary.py  # Runs the billing summary (preview by default)
 │   ├── check_case_metadata.py    # Live check of the stored original lists, on a scratch tab
 │   ├── check_screenshot_to_finished.py # Runs the screenshot matcher (preview by default)
 │   ├── check_sweep_live.py       # Live check of the sweep on scratch tabs: scenarios 1 to 16 and 19
@@ -168,14 +171,17 @@ copy .env.example .env        # PowerShell
 
 `.env.example` lists every variable with comments. In short:
 
-| Variable | What it is | Needed for |
-|---|---|---|
-| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`, `DROPBOX_REFRESH_TOKEN` | Credentials from your Dropbox app (see Dropbox App Setup) | Anything that touches Dropbox |
-| `DROPBOX_INPUT_FOLDER`, `DROPBOX_PROCESSED_PDF_FOLDER`, `DROPBOX_SCHEDULE_FOLDER` | The Dropbox folders the DOCX pipeline reads from and writes to | `main.py` |
-| `GOOGLE_SHEETS_ID` | The ID in your sheet's URL, between `/d/` and `/edit` | The tracking sheet |
-| `GOOGLE_SERVICE_ACCOUNT_FILE` | Path to the service account key, `config/service_account.json` by default | The tracking sheet |
-| `DROPBOX_YEAR_FOLDER` | The Dropbox folder that holds the year's month folders, such as `/2026`, written the way the folder paths below are | The screenshot matcher (see [Screenshot Matcher](#screenshot-matcher)) |
-| `SMTP_*`, `ALERT_TO_EMAIL` | Optional failure emails | Only when `email_notifications_enabled` is `true` in `config/settings.json` |
+| Variable                                                                          | What it is                                                                                                          | Needed for                                                                  |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `DROPBOX_APP_KEY`, `DROPBOX_APP_SECRET`, `DROPBOX_REFRESH_TOKEN`                  | Credentials from your Dropbox app (see Dropbox App Setup)                                                           | Anything that touches Dropbox                                               |
+| `DROPBOX_INPUT_FOLDER`, `DROPBOX_PROCESSED_PDF_FOLDER`, `DROPBOX_SCHEDULE_FOLDER` | The Dropbox folders the DOCX pipeline reads from and writes to                                                      | `main.py`                                                                   |
+| `GOOGLE_SHEETS_ID`                                                                | The ID in your sheet's URL, between `/d/` and `/edit`                                                               | The tracking sheet                                                          |
+| `GOOGLE_SERVICE_ACCOUNT_FILE`                                                     | Path to the service account key, `config/service_account.json` by default                                           | The tracking sheet                                                          |
+| `DROPBOX_YEAR_FOLDER`                                                             | The Dropbox folder that holds the year's month folders, such as `/2026`, written the way the folder paths below are | The screenshot matcher (see [Screenshot Matcher](#screenshot-matcher))      |
+| `SMTP_*`, `ALERT_TO_EMAIL`                                                        | Optional failure emails                                                                                             | Only when `email_notifications_enabled` is `true` in `config/settings.json` |
+| `BILLING_GOOGLE_SHEETS_ID`                                                        | ID of the separate billing spreadsheet                                                                              | Billing summary                                                             |
+| `BILLING_WORKSHEET_NAME`                                                          | Name of the billing worksheet                                                                                       | Billing summary                                                             |
+| `DROPBOX_BILLING_FOLDERS`                                                         | Comma-separated Dropbox billing folder paths                                                                        | Billing summary                                                             |
 
 The SMTP settings use a plain username and password, which works with providers such as Gmail (with an app password). It does not work with Microsoft 365 mailboxes, which no longer accept that login.
 
@@ -227,52 +233,52 @@ python get_refresh_token.py
 9. In Dropbox, create the three folders the pipeline uses (for example `incoming_pdfs`, `processed_pdfs`, and `schedules`), inside `Apps/<your app name>/` for an app-folder app. Set the three folder variables in `.env` to match, following the path rules above.
 
 ## Microsoft Graph Setup
- 
+
 The reminders are sent through Microsoft Graph (`sendMail`), as the support mailbox, by an
 app registered in Microsoft Entra ID. No one signs in when it runs: the app signs in with its
 own client secret and sends as the mailbox. Nothing here is needed to preview.
- 
+
 **Settings** in `.env` (names only, see `.env.example`; never commit values):
- 
-| Setting | What it is |
-|---|---|
-| `MICROSOFT_TENANT_ID` | The Microsoft 365 tenant (directory) the app is registered in |
-| `MICROSOFT_CLIENT_ID` | The app registration's application (client) ID |
-| `MICROSOFT_CLIENT_SECRET` | The app's client secret. Expires, see below |
-| `MICROSOFT_SENDER_EMAIL` | The mailbox the emails are sent from |
-| `STAFF_CC_EMAILS` | Copied on the overdue notices (Dr. Shelton and Dr. Nguyen), comma-separated. An email is never copied to the address it is going to, so a provider listed here gets the notice once, in the To line |
-| `REMINDERS_TEST_RECIPIENT` | Where `--live --test` sends everything |
-| `REMINDERS_GO_LIVE` | `true` switches on sending to the providers. Keep it off until Dr. has approved the emails |
- 
-The app needs the **Mail.Send** permission, as an *application* permission, with admin
+
+| Setting                    | What it is                                                                                                                                                                                          |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MICROSOFT_TENANT_ID`      | The Microsoft 365 tenant (directory) the app is registered in                                                                                                                                       |
+| `MICROSOFT_CLIENT_ID`      | The app registration's application (client) ID                                                                                                                                                      |
+| `MICROSOFT_CLIENT_SECRET`  | The app's client secret. Expires, see below                                                                                                                                                         |
+| `MICROSOFT_SENDER_EMAIL`   | The mailbox the emails are sent from                                                                                                                                                                |
+| `STAFF_CC_EMAILS`          | Copied on the overdue notices (Dr. Shelton and Dr. Nguyen), comma-separated. An email is never copied to the address it is going to, so a provider listed here gets the notice once, in the To line |
+| `REMINDERS_TEST_RECIPIENT` | Where `--live --test` sends everything                                                                                                                                                              |
+| `REMINDERS_GO_LIVE`        | `true` switches on sending to the providers. Keep it off until Dr. has approved the emails                                                                                                          |
+
+The app needs the **Mail.Send** permission, as an _application_ permission, with admin
 consent given for the tenant. It signs in to `https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token`
 asking for `https://graph.microsoft.com/.default`.
- 
+
 **Who has what.**:
- 
-| | |
-|---|---|
-| App registration (and who owns it) | An app registered in Microsoft Entra ID, owned by the support account (Trinity Tree Support). No named person owns it, so nobody is personally told when its secret expires |
-| Client secret in use | `TT Scheduler Email`, expires **10 November 2028**. Confirmed from the app's sign-in logs, which show the key ID of the secret each sign-in used |
-| Other client secret | `TT scheduler`, expires 2 April 2027. Not used by the reminders, so its expiry changes nothing for them. Ask Sukanya whether anything else uses it before deleting it |
-| Mail.Send permission | Application permission, admin consent granted for the tenant (Entra, API permissions, status "Granted"). A Delegated Mail.Send entry also exists, is not granted, and isn't used |
-| Sending mailbox | `support@trinitytreepsych.com`, the account in `MICROSOFT_SENDER_EMAIL` |
-| Support account sign-in | 2-step verification is on Dr.'s phone |
- 
+
+|                                    |                                                                                                                                                                                  |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App registration (and who owns it) | An app registered in Microsoft Entra ID, owned by the support account (Trinity Tree Support). No named person owns it, so nobody is personally told when its secret expires      |
+| Client secret in use               | `TT Scheduler Email`, expires **10 November 2028**. Confirmed from the app's sign-in logs, which show the key ID of the secret each sign-in used                                 |
+| Other client secret                | `TT scheduler`, expires 2 April 2027. Not used by the reminders, so its expiry changes nothing for them. Ask Sukanya whether anything else uses it before deleting it            |
+| Mail.Send permission               | Application permission, admin consent granted for the tenant (Entra, API permissions, status "Granted"). A Delegated Mail.Send entry also exists, is not granted, and isn't used |
+| Sending mailbox                    | `support@trinitytreepsych.com`, the account in `MICROSOFT_SENDER_EMAIL`                                                                                                          |
+| Support account sign-in            | 2-step verification is on Dr.'s phone                                                                                                                                            |
+
 **The secret expires.** When it does, every send fails at sign-in, with nothing sent and an
 alert (`Microsoft sign-in failed`, usually `invalid_client`). Put a reminder in a person's calendar a month before the date above (for the current secret, 10 October 2028), since the app has no named owner to be told. To replace it:
- 
+
 1. In the Microsoft Entra admin center, open the app registration, then Certificates &
    secrets, and choose New client secret.
 2. Copy the secret's **Value** at once. It is shown only once.
 3. Put it in `MICROSOFT_CLIENT_SECRET` in `.env` on every computer that runs the reminders.
 4. Check it with `python -m app.reminders --live --test`.
 5. Only then delete the old secret, and update the date above.
- 
+
 **Known limit.** Mail.Send as an application permission lets the app send as any mailbox in
 the tenant, not only the support one. Limiting it to one mailbox needs a tenant administrator
 (an application access policy in Exchange Online) and is still to do.
- 
+
 **Trying it.** `python -m app.reminders --live --test` sends every due reminder to
 `REMINDERS_TEST_RECIPIENT`, marked `[TEST]`, and records nothing, so it can be repeated.
 
@@ -417,23 +423,23 @@ Mistakes made while setting this up, and what each looks like:
 Not tested: "Run whether user is logged on or not", running while the computer is asleep, and the wake-the-computer option.
 
 ### Scheduling the sweep
- 
+
 The sweep (`python -m app.apply_comment_updates`) can be scheduled the same way, with different fields in the action. This has not been tried yet.
- 
+
 - **Program/script:** the full path to the virtual environment's Python, as above
 - **Add arguments:** `-m app.apply_comment_updates --live`
 - **Start in:** the project root. `-m` needs it to find `app/`, and the sweep reads `config/settings.json` from there.
- 
+
 Two rules. Never add `--pause`, which makes the run wait for a key nobody will press. And the arguments must include `--live`, since without it the command only previews and writes nothing.
- 
+
 Before scheduling it:
- 
+
 - **Read its log, not the console.** A scheduled run prints nowhere anyone sees. Its report goes to `logs/sweep.log`, and a failure also goes to `logs/sweep_error.log` and makes the task's Last Run Result non-zero. Check there after the first scheduled runs.
 - **A skipped run looks like a success.** If a run finds the lock held it exits successfully, so Task Scheduler's Last Run Result stays green. Look for `Sweep skipped (live)` in `logs/sweep.log` to see how often that happens. A skip on every run means a lock is stuck, or a run takes longer than the interval.
 - **The lock doesn't replace Task Scheduler's own setting** for a task that is still running when it is due again, on the task's Settings tab. Check it. The lock covers what that setting can't: a run started by hand during a scheduled one, and two separate tasks.
 - **Run it by hand first,** as a preview and then with `--live`, against the sheet it will run on.
 - **It is safe to repeat.** A rerun on an unchanged sheet writes nothing, so the interval can be short. How often OA's comments should be picked up is still to be decided.
- 
+
 The screenshot matcher is not scheduled either. If it is, the same two rules apply to `-m scripts.check_screenshot_to_finished --live`.
 
 ## Processing Flow
@@ -480,22 +486,22 @@ The Python logger writes the first two itself, in rotating files with a 2 MB lim
 Only logger output reaches these files. Some low-level messages in `apis/dropbox_api.py`, such as the upload and move confirmations, are plain `print` calls. They appear on the console but not in the log, and the run's own log lines already record the same steps. The macOS shell script also appends the console output to the same files, which has not been tested.
 
 The sweep writes its own files in the same folder, so that two processes never share a rotating file. Rotating a file that another process has open can fail on Windows, and the record being written is lost.
- 
+
 ```text
 logs/sweep.log          everything from INFO up
 logs/sweep_error.log    failures only
 ```
- 
+
 Each run logs when it started and in which mode (`live` or `preview`), the whole report as a single record, and a one-line finish with counts and how long it took:
- 
+
 ```text
 2026-10-30 11:33:05,209 | INFO | trinity_scheduler | Sweep finished (live): 6 comment(s), 0 field(s) updated, 2 flagged, 7.9s
 ```
- 
+
 A run with any flagged case is logged at WARNING and says how many, so those runs stand out. A failure is logged with its traceback, the alert email is sent if emails are enabled, and the command exits with an error, so Task Scheduler's Last Run Result shows it. If `config/settings.json` can't be read, the sweep logs a warning and uses a `logs/` folder in the folder it was started in.
 
 A run that finds another live sweep running logs a single WARNING, `Sweep skipped (live): another sweep is running (...)`, with no start, report, or finish. A run that takes over a stale lock logs a WARNING, `Took over a stale sweep lock (...)`, before it starts.
- 
+
 The report has Case IDs, staff names, and test codes, and no claimant names. The screenshot matcher does not log. It prints its output, which includes patient names, to the console only. That is listed under Known gaps.
 
 When email alerts are enabled in `config/settings.json`, a failed PDF or a fatal run failure sends an email using the SMTP values in `.env`. They are off by default. The SMTP settings use a plain username and password, so a Gmail account needs an app password. Microsoft 365 mailboxes no longer accept that kind of login and would need a different approach.
@@ -503,6 +509,7 @@ When email alerts are enabled in `config/settings.json`, a failed PDF or a fatal
 ## Tracking Sheet
 
 > **Status:** the Google Sheet tracking is in development. It runs alongside the DOCX pipeline, nothing in it is scheduled yet, and the layout below is a working draft that will change as the pieces come together. It will be revisited after it has run in production.
+
 <!-- Revisit this whole section once the sheet is proven in production and OA signs off. -->
 
 The sheet has three tabs. Tab names must match exactly, and every tab has its headers in row 1.
@@ -529,11 +536,11 @@ Code | Aliases | Name | Price
 
 The code finds columns by their header name, not their position, so columns can be reordered or added without changing anything. Renaming a header the code uses breaks that feature. These are the ones it depends on:
 
-| Tab | Headers the code needs |
-|---|---|
-| Ongoing | `Case ID` everywhere. `Provider`, `Psychometrist`, and `Comments` for the sweep. `Services Requested` for applying test changes (without it the sweep still runs, and says test changes can't be applied). The other headers are filled from the PDF if present and left blank if not. |
-| Finished | `Case ID`. Any header that also exists in Ongoing is copied across. `Payment Status` and `Date Completed` are filled only by whatever moves the case, and are blank otherwise. |
-| Services | `Code` and `Aliases` are required by the Comments sweep. `Name` supplies test descriptions and may be blank. The separate pricing command requires `Code` and `Price` to calculate case totals. |
+| Tab      | Headers the code needs                                                                                                                                                                                                                                                                 |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ongoing  | `Case ID` everywhere. `Provider`, `Psychometrist`, and `Comments` for the sweep. `Services Requested` for applying test changes (without it the sweep still runs, and says test changes can't be applied). The other headers are filled from the PDF if present and left blank if not. |
+| Finished | `Case ID`. Any header that also exists in Ongoing is copied across. `Payment Status` and `Date Completed` are filled only by whatever moves the case, and are blank otherwise.                                                                                                         |
+| Services | `Code` and `Aliases` are required by the Comments sweep. `Name` supplies test descriptions and may be blank. The separate pricing command requires `Code` and `Price` to calculate case totals.                                                                                        |
 
 These columns are a draft and may change. If you rename or remove one, search the repository for the header's name to find what uses it, for example `git grep -n "Payment Status"`.
 
@@ -542,35 +549,35 @@ Who fills what on the Ongoing tab: the PDF importer initially fills case details
 A repeated PDF can overwrite the calculated Price with the original PDF amount. Until this behavior is changed, rerun the pricing command after importing repeated PDFs. Final billed amounts remain separate.
 
 ### The Contacts tab: provider and psychometrist emails
- 
+
 The reminders need an email address for the provider and the psychometrist of each case. Nobody types addresses into comments. OA keeps writing names, and the sweep looks each name up in a tab and puts the address on the case's row, where the reminders read it.
- 
+
 It needs two things on the sheet:
- 
+
 - A tab named `Contacts`, with the columns `Name` and `Email`, and optionally `Role`, which is `Provider` or `Psychometrist`. Columns are found by header name, so their order doesn't matter.
 - Two columns on the Ongoing tab, named `Provider Email` and `Psychometrist Email`. **Until they exist, the sweep does nothing about emails**, so adding them is what switches this on.
- 
-| Name | Email | Role |
-|---|---|---|
-| Dr. Jane Smith | jane.smith@example.test | Provider |
-| John Doe | john.doe@example.test | Psychometrist |
- 
+
+| Name           | Email                   | Role          |
+| -------------- | ----------------------- | ------------- |
+| Dr. Jane Smith | jane.smith@example.test | Provider      |
+| John Doe       | john.doe@example.test   | Psychometrist |
+
 The tab is set up once, with each person's name and address, and OA (or Dr.) adds a row when someone new starts. The real addresses live only in the sheet. They are never in the repository, the logs, the report, or a note.
- 
+
 **How OA writes names.** In the comment, as before:
- 
+
 ```
 Provider: Dr Smith
 Psychometrist: John Doe
 ```
- 
+
 - **Provider:** `Dr` and the last name in full. Add the first initial (`Dr J Smith`) only if two providers share a last name. The sweep says so, and what to write, when it matters. An initial alone (`Dr S`) can't be matched.
 - **Psychometrist:** the full name, `John Doe`. `J. Doe` also works while only one J. Doe is listed.
- 
+
 Names are matched ignoring capitals, accents, punctuation, a leading `Dr`, and middle names. `Role` keeps a provider `Smith` and a psychometrist `Smith` apart. A row with no role counts as both. A name that fits two people is never guessed.
- 
+
 **What the sweep does**
- 
+
 - For each case whose comment names a provider or a psychometrist, it fills the matching email column. It checks again on every run, so a corrected address in the tab reaches the row on the next sweep, and an address typed into the cell by hand is replaced by the tab's.
 - A name it can't resolve is flagged on the Comments cell, in the usual orange note, and the email cell is left alone. The flag says what to do.
 - If the provider has just **changed** and the new one can't be found, the old address is cleared, because it now belongs to someone else, and a reminder to the wrong person is worse than none.
@@ -578,26 +585,26 @@ Names are matched ignoring capitals, accents, punctuation, a leading `Dr`, and m
 - The report says, for each case, whether the email was filled in, by the person's name, and the summary counts them. It never prints an address.
 
 ### Reminders: who is emailed today
- 
+
 Dr.'s schedule reminds each provider about the materials and the report for a DDS case.
 The command **previews by default**: it prints who would be emailed and why, and sends
 nothing and writes nothing to the sheet. With `--live` it sends the emails, and records each
 one in the `Reminders Sent` tab.
- 
-| Day | Reminder | Goes out |
-|---|---|---|
-| 1 | Upload behavioral observations and testing materials | always |
-| 3 | Materials overdue | only if materials aren't uploaded (not sent yet, see below) |
-| 5 | Midpoint check-in on the report | until the report is in |
-| 8 | Report due in 2 days | until the report is in |
-| 10 | Report due today | until the report is in |
-| 11 | Overdue notice, **Dr. Shelton and Dr. Nguyen copied** | until the report is in |
-| after 11 | Repeat overdue notice, **directors copied**, every 2 business days | until the report is in |
- 
+
+| Day      | Reminder                                                           | Goes out                                                    |
+| -------- | ------------------------------------------------------------------ | ----------------------------------------------------------- |
+| 1        | Upload behavioral observations and testing materials               | always                                                      |
+| 3        | Materials overdue                                                  | only if materials aren't uploaded (not sent yet, see below) |
+| 5        | Midpoint check-in on the report                                    | until the report is in                                      |
+| 8        | Report due in 2 days                                               | until the report is in                                      |
+| 10       | Report due today                                                   | until the report is in                                      |
+| 11       | Overdue notice, **Dr. Shelton and Dr. Nguyen copied**              | until the report is in                                      |
+| after 11 | Repeat overdue notice, **directors copied**, every 2 business days | until the report is in                                      |
+
 Day 0 is the date of the exam, and deadlines are calendar days, so the report is due 10
 days after it. Everything goes to the provider. A provider who meets every deadline gets at
 most four reminders.
- 
+
 **Weekends.** Nothing is sent on a Saturday or Sunday. Day 8 and Day 10 warn before a
 deadline, so on a weekend they go out the Friday before, and say the due date instead of
 "today". Days 1, 3, 5 and 11 follow something that has already happened, so on a weekend they
@@ -605,11 +612,11 @@ go out the Monday after (Day 11 can't go earlier: nothing is overdue yet). If tw
 land on one day, only the later one goes.
 
 **After Day 11.** If the report still isn't in, a repeat overdue notice goes out every 2 business days (Monday to Friday), copied to the same addresses as the Day 11 notice, until the case is finished. Each says how many days overdue it is. Two settings in `config/settings.json` change this without touching the code: `reminders_overdue_every_business_days` and `reminders_overdue_max_repeats` (see Configuration), and a change applies the next time the command runs.
- 
+
 Unlike the schedule above, repeats are counted from the **date the last overdue notice was logged as sent** in the `Reminders Sent` tab, not from the exam. So a day with no run only delays the next one, and it sends one notice, not several. A case with no overdue notice in the log never gets repeats, which keeps the first live run from emailing every old open case. Holidays count as business days, as they do everywhere in the schedule.
- 
+
 **What it needs on the sheet**
- 
+
 - The Ongoing tab's `Date & Time` (the exam date is read from it, and the time of day is
   ignored), `Provider` (for the greeting) and `Provider Email`, which the sweep fills in from
   the Contacts tab. Without the `Provider Email` column the command stops and says so.
@@ -618,14 +625,14 @@ Unlike the schedule above, repeats are counted from the **date the last overdue 
   `Case ID`, `Reminder` (such as `DAY_5`), `Recipient` (the provider's name, never an
   address), `Sent On` and `Sent At` (Arizona time). A reminder listed there counts as already
   sent, so a second run the same day sends nothing new. A row added by hand needs `Case ID` and `Reminder`, and for an overdue notice (`DAY_11_OVERDUE` or `OVERDUE_REPEAT`) also `Sent On`, because the next repeat is counted from it. `Sent On` can be written `2026-05-15` or `5/15/2026`. If the date of the last overdue notice is empty or can't be read, the case is listed under needs attention and no repeat is sent until it is fixed.
- 
+
 **Run it after the sweep and the screenshot matcher**, in this order, since the reminders
 use what they leave on the sheet: the sweep fills each case's `Provider Email`, and the
 matcher moves a case to Finished once its report is in. A case whose report is in but hasn't
 been moved yet would still be reminded.
- 
+
 **Ways to run it**
- 
+
 ```
 python -m app.reminders                      # preview today's reminders (Arizona time)
 python -m app.reminders --today 2026-11-23   # preview as if today were that date
@@ -633,15 +640,15 @@ python -m app.reminders --show-text          # also print each email's text
 python -m app.reminders --live --test        # send them ALL to the test address
 python -m app.reminders --live               # send them to the providers
 ```
- 
+
 Add `--pause` to wait for Enter at the end, for a double-clicked shortcut.
- 
-| | Emails go to | Writes `Reminders Sent` | Needs |
-|---|---|---|---|
-| Preview | nobody | no | nothing |
-| `--live --test` | `REMINDERS_TEST_RECIPIENT`, marked `[TEST]`, nobody copied | no, so a real run afterwards still sends | the four Microsoft settings and `REMINDERS_TEST_RECIPIENT` in `.env` |
-| `--live` | the providers (Day 11 also copies `STAFF_CC_EMAILS`) | yes, one row after each accepted email | the four Microsoft settings, `REMINDERS_GO_LIVE=true` and a valid `STAFF_CC_EMAILS` in `.env`, and no `--today` |
- 
+
+|                 | Emails go to                                               | Writes `Reminders Sent`                  | Needs                                                                                                           |
+| --------------- | ---------------------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Preview         | nobody                                                     | no                                       | nothing                                                                                                         |
+| `--live --test` | `REMINDERS_TEST_RECIPIENT`, marked `[TEST]`, nobody copied | no, so a real run afterwards still sends | the four Microsoft settings and `REMINDERS_TEST_RECIPIENT` in `.env`                                            |
+| `--live`        | the providers (Day 11 also copies `STAFF_CC_EMAILS`)       | yes, one row after each accepted email   | the four Microsoft settings, `REMINDERS_GO_LIVE=true` and a valid `STAFF_CC_EMAILS` in `.env`, and no `--today` |
+
 **`--live` alone does not email a provider.** Real sending is switched off until
 `REMINDERS_GO_LIVE=true` is in `.env`. Leave it off until Dr. has approved the wording of the
 emails, and try everything with `--live --test` first. `--today` works on a preview and with
@@ -649,18 +656,18 @@ emails, and try everything with `--live --test` first. `--today` works on a prev
 day. A run that finds any of these unmet refuses to start, says why before it touches the
 sheet, and exits with code 2. See [Microsoft Graph Setup](#microsoft-graph-setup) for the
 settings.
- 
+
 The overdue notices must copy the doctors in `STAFF_CC_EMAILS`. A copy is never sent to the address the email is going to, and an address written twice is copied once. If `STAFF_CC_EMAILS` is empty it is listed under "needs attention" and not sent, and the other reminders still go.
- 
+
 **Before going live, put the real addresses in `STAFF_CC_EMAILS`.** While you test, it holds your own addresses. The real run copies whatever it holds, so leaving test addresses there would send the doctors' copy to the wrong people.
 
 Every email ends with "Reply to this email with any questions." just above the sign-off. A reply goes to the sending mailbox, `support@trinitytreepsych.com`, so someone has to read it.
- 
+
 **While it sends.** Emails go one at a time, and it signs in to Microsoft once. With nothing
 to send it doesn't sign in, and doesn't create the `Reminders Sent` tab. A row is written as
 soon as Microsoft accepts an email. ("Accepted" is Microsoft's `202`: the email is on its
 way, not proof it was delivered.)
- 
+
 - **A send fails.** It is listed under "Failed to send", not recorded, and the other
   reminders still go. Run the command again the same day and it is tried again. The run
   exits with code 1 and sends the usual alert email.
@@ -668,13 +675,13 @@ way, not proof it was delivered.)
   record of. The report says `STOPPED`, lists what it didn't attempt, and names the case and
   reminder to add to the `Reminders Sent` tab by hand. Without that row the next run would
   send it again.
- 
+
 **Two runs at once.** A live run takes `reminders.lock` in the folder it runs from. A second
 live run started while it is going does nothing and says so. A lock older than 15 minutes is
 taken over, and the limit can be changed with `reminders_lock_stale_minutes` in
 `config/settings.json`. A preview takes no lock. The lock only covers one computer, so run
 the reminders from one.
- 
+
 The report is headed `PREVIEW`, `LIVE` or `LIVE TEST`, so the kind of run can't be mistaken.
 It lists, in this order: the reminders that were sent (or, in a preview, **would be sent**),
 with the provider's name and the subject, never an address; any that **failed to send**, and
@@ -699,67 +706,68 @@ It asks for the path to a PDF on your computer, shows the row it would write, an
 The case's original tests, the codes taken from the PDF, are also saved on its row as hidden data (see [Stored original tests](#stored-original-tests)). A repeated PDF saves them again, so they always match the refreshed Services Requested cell. If saving fails, the row has still been written, the mapper says so, and running it again is safe. It updates the same row and tries again.
 
 ### Comments format
- 
+
 This part is written so it can be shared with OA on its own.
- 
+
 OA writes notes about a case in its **Comments** cell. Put each item on its own line (Ctrl+Enter, or Cmd+Enter on a Mac, starts a new line inside a cell), or separate items with a semicolon. Capitalization doesn't matter.
- 
+
 ```text
 Provider: Dr. Doe
 Psychometrist: J. Smith
 Add: WMS, VABS
 Change: CTONI to WAIS
 ```
- 
+
 - `Provider:` and `Psychometrist:` fill the Provider and Psychometrist columns.
 - `Add:` lists tests to add, separated by commas.
 - `Change:` replaces one test with another. Name both, for example `Change: WISC to WIAT`. Several can be listed, separated by commas.
 - A line left blank is ignored, so a copy of the empty template can be filled in with only what applies:
+
 ```text
 Provider:
 Psychometrist:
 Add:
 Change:
 ```
- 
+
 Tests are written by short name, such as `wms`, `WISC-V`, or `Psychiatric Exam`. Spaces, capitalization, and punctuation don't matter. A name that isn't in the Services tab, or that matches two tests, is flagged so it can be corrected.
- 
+
 `Price:` and `+Service:`, from an earlier draft of this format, are no longer recognized.
- 
+
 **What happens to the tests**
- 
+
 `Add:` and `Change:` lines change the case's **Services Requested** cell the next time the sweep runs:
- 
+
 - An added test goes at the end of the list, and its line ends with `(added)`.
 - A swapped test takes the place of the one it replaces, and its line ends with `(changed from <the old test's code>)`.
 - Lines from the original PDF stay exactly as they were.
-Changes are applied in the order they are written, so a swap has to name a test the case has at that point. `Add: wiat` followed by `Change: wiat to wppsi` works. The other way round does not.
- 
+  Changes are applied in the order they are written, so a swap has to name a test the case has at that point. `Add: wiat` followed by `Change: wiat to wppsi` works. The other way round does not.
+
 **Edit the comment, don't rewrite it.** Keep the earlier lines and add new ones at the bottom. Every time it runs, the system starts again from the PDF's original list and applies every line in the comment, so earlier lines are never applied twice and are never flagged.
- 
+
 If a line is deleted from the comment, the test it added is **kept**, not removed, because tests are only ever added or swapped. The Comments cell turns orange to say so. To keep the test, put the line back in the comment. To remove it, delete its line from the Services Requested cell.
- 
+
 If a change can't be applied, for example adding a test the case already has, or swapping a test the case doesn't have, that line is skipped and flagged, and the rest of the comment still applies.
- 
+
 Please don't type into the Services Requested cell. A line typed there is kept but flagged, and a line the system can't read stops all updates to that case's tests until it is fixed or removed.
- 
+
 The Comments sweep does not change Price. The separate `app.update_service_prices` command recalculates Price using the Services tab.
- 
+
 If a line can't be used, the Comments cell turns orange and gets a note saying what was wrong and what was done with that line. See [Flags on the sheet](#flags-on-the-sheet). Fix the comment, and the orange clears itself the next time the sweep runs.
 
 ### Running the sweep
- 
+
 ```bash
 python -m app.apply_comment_updates            # preview: shows what would change, writes nothing
 python -m app.apply_comment_updates --live     # applies the changes
 ```
- 
+
 Like every command that changes the sheet, it previews by default. Run the preview first, read the report, and then run it again with `--live`. The `--live` report says the same things in the past tense.
- 
+
 Add `--pause` to wait for Enter before the window closes, for a shortcut that is double-clicked. Never use `--pause` in a scheduled task, which would wait for a key nobody presses.
- 
+
 One run does this, in order:
- 
+
 1. Loads the Services tab, and flags any problems on it (not in a preview).
 2. Reads every case's saved original tests, in one call.
 3. Goes through the cases. For each one with a comment, or with applied changes still showing in its cell:
@@ -767,51 +775,51 @@ One run does this, in order:
    2. Applies the comment's test changes to the `Services Requested` cell (see [How test changes are applied](#how-test-changes-are-applied)).
    3. Flags the Comments cell if anything needs attention, and clears the flag when nothing does.
 4. Prints a plain-language report.
-**Which cases it looks at**
- 
+   **Which cases it looks at**
+
 - A row with no Case ID is skipped entirely, comment and all, so a template kept in a spare row is left alone.
 - A case's tests are looked at only when its comment has test changes, or its Services Requested cell already shows applied changes (a line ending in `(added)` or `(changed from ...)`). The second case catches a comment that was cleared while its changes are still in the cell. Otherwise the cell is left alone, even if someone edited it.
 - A case with an empty comment and a plain cell is skipped.
-Running it again and again is safe. A value that wouldn't change isn't rewritten, and a rerun on an unchanged comment writes nothing.
- 
+  Running it again and again is safe. A value that wouldn't change isn't rewritten, and a rerun on an unchanged comment writes nothing.
+
 **When something is missing**
- 
+
 - If the Services tab is missing or unusable, `Provider` and `Psychometrist` still apply, and `Add:` and `Change:` lines are flagged "services list not loaded". Test changes are not applied.
 - If the Ongoing tab has no `Services Requested` column, test changes can't be applied, and the report says so once.
 - If a case's saved original tests belong to a different case (for example after a row was cut and pasted), that case's tests are left alone and flagged. Its other updates still apply.
 - If a case's original tests need saving first and the save fails, its cell is left alone and flagged. The original is always saved before the cell is written, so a changed cell never exists without it.
 
 **Two sweeps at once**
- 
+
 A live sweep takes a lock, the file `sweep.lock` in the folder it was started from, and gives it back when it finishes, even if it fails. A second live sweep that finds the lock held does nothing: it prints and logs one warning that names the holder, and exits **successfully**, since an overlap isn't an error.
- 
+
 ```text
 Another live sweep is already running (held by process 4321 (live) since 2026-11-02T10:00:05, 2.0 minutes old), so this run did nothing.
 ```
- 
+
 - **Previews take no lock** and are never blocked, because they write nothing.
 - **A lock that is too old is taken over.** A run killed without a chance to clean up, by a power cut, a closed window, or `taskkill`, leaves its lock behind. So a lock older than `sweep_lock_stale_minutes` (15 by default, in `config/settings.json`) is assumed to belong to a dead run, and the next live sweep takes it over and logs a warning. The age is that of the file, not what is written in it.
 - **The limit should be well above a normal run.** A run takes seconds. If runs ever get close to the limit, raise it. If it is too low, a slow but healthy run can be taken over. If it is too high, a crash blocks the sweep until the limit passes.
 - **A lock that can't be created** (for example in a read-only folder) is a failure, not a skip. It is logged, the alert is sent, and the run exits with an error, because a missing lock would leave overlaps unprotected.
 
 **The report**
- 
+
 ```text
 Services tab needs attention:
   - Row 5: 'Beery VMI' isn't a valid service code (five digits, e.g. 96101-WISC-V), so it was skipped
   (noted on the Services tab)
- 
+
 Case 15419897:
   Provider: set to Dr. Doe
   Tests updated:
     change 96130-AUTISM to 96101-WAIS-IV
     add 96101-WMS-IV
   Original tests saved from the sheet: 96101-WISC-V, 90791, 96130-AUTISM
- 
+
 Case 15419898:
   NEEDS ATTENTION:
     Add: 96101-WISC-V  (skipped: 96101-WISC-V is already on this case)
- 
+
 2 comment(s) processed, 1 field(s) updated, 1 flagged for attention.
 1 case(s) had their tests updated.
 1 original list(s) saved.
@@ -821,7 +829,7 @@ Flagged cases: 15419898
 - It describes what **this run** changed, compared with the cell as it was, not what the cell says now. A case that was already current says `Tests: already up to date, no change`.
 - `Original tests saved from the sheet` means nothing was stored for that case, so its clean cell was taken as the original (see [Stored original tests](#stored-original-tests)).
 - A preview opens with `DRY RUN: nothing was written to the sheet.`, uses "would be" throughout, skips the note on the Services tab and says so, and ends with the command that applies it.
-Every run, previews included, is also written to `logs/sweep.log`, labeled with its mode, so what a scheduled run did can be read afterwards. See [Logs and Alerts](#logs-and-alerts).
+  Every run, previews included, is also written to `logs/sweep.log`, labeled with its mode, so what a scheduled run did can be read afterwards. See [Logs and Alerts](#logs-and-alerts).
 
 ### Updating case prices
 
@@ -849,12 +857,12 @@ Repeated service codes are counted for each occurrence.
 
 For example:
 
-| Code | Price |
-|---|---:|
-| `90791` | $217 |
-| `96101-WISC-V` | $175 |
-| `96101-WMS-IV` | $227 |
-| **Total** | **$619** |
+| Code           |    Price |
+| -------------- | -------: |
+| `90791`        |     $217 |
+| `96101-WISC-V` |     $175 |
+| `96101-WMS-IV` |     $227 |
+| **Total**      | **$619** |
 
 **Results**
 
@@ -887,50 +895,50 @@ Both files are stored in the folder configured by `health_check.log_folder` in `
 **Repeated PDFs**
 
 A repeated PDF currently refreshes Price from the PDF. This may overwrite a previously calculated service total. Rerun the pricing command after such imports until Price-preservation behavior is implemented.
- 
+
 ### How test changes are applied
- 
+
 For people maintaining the code. The rules are in three modules that work on plain data and are tested without Google Sheets, and the sweep wires them to the sheet:
- 
-| Module | What it does |
-|---|---|
-| `app/services_cell.py` | Reads and writes the Services Requested cell's text: the numbered lines, the separator rows, and the markers |
-| `app/service_changes.py` | Applies a comment's changes to a case's original tests, in order, and works out each line's marker |
-| `app/services_update.py` | Decides what the cell should become, and whether it is safe to change it at all |
-| `app/apply_comment_updates.py` | Reads the sheet, calls the above for each case, and writes the results |
- 
+
+| Module                         | What it does                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `app/services_cell.py`         | Reads and writes the Services Requested cell's text: the numbered lines, the separator rows, and the markers |
+| `app/service_changes.py`       | Applies a comment's changes to a case's original tests, in order, and works out each line's marker           |
+| `app/services_update.py`       | Decides what the cell should become, and whether it is safe to change it at all                              |
+| `app/apply_comment_updates.py` | Reads the sheet, calls the above for each case, and writes the results                                       |
+
 **The cell is output only.** A case's tests are always worked out as the **stored original tests plus every change in the comment, in order**. The cell is never the starting point. That is why reruns are safe, why an appended comment never re-flags earlier changes, and why a mistake can't compound. The cell is read for only three things: the wording of each line, any line nothing explains, and the safety checks below.
- 
+
 **Each change is checked before it is applied,** against the list as built so far:
- 
+
 - `Add: X` needs X not to be on the case already.
 - `Change: X to Y` needs X to be on the case, and Y not to be.
-A change that doesn't fit is skipped with a reason, and the rest still apply.
- 
+  A change that doesn't fit is skipped with a reason, and the rest still apply.
+
 **Markers** describe the net result against the PDF's list, however many changes it took:
- 
-| Situation | Marker |
-|---|---|
-| A test from the PDF | none, wherever it ends up |
-| A test not on the PDF that took the place of one that is, through one swap or several | `(changed from <that PDF test>)` |
-| Any other test not on the PDF | `(added)` |
-| A swap back to the original test | none, and it returns to its place |
- 
+
+| Situation                                                                             | Marker                            |
+| ------------------------------------------------------------------------------------- | --------------------------------- |
+| A test from the PDF                                                                   | none, wherever it ends up         |
+| A test not on the PDF that took the place of one that is, through one swap or several | `(changed from <that PDF test>)`  |
+| Any other test not on the PDF                                                         | `(added)`                         |
+| A swap back to the original test                                                      | none, and it returns to its place |
+
 A swapped test keeps its position. An added test goes at the end.
- 
+
 **Descriptions** come from the cell's own line for that code if it has one, so the PDF's wording is never replaced. Failing that, from the Services tab's `Name`, and failing that the line shows only the code.
- 
+
 **The sweep refuses to change a cell,** writing nothing and flagging the case, when:
- 
+
 - the cell has a line it can't read, such as a note typed under a test, because writing over it would lose what someone typed
 - nothing is stored for the case and the cell already shows applied changes, because adopting it as the original would make those changes permanent
 - nothing is stored, the cell is empty, and the comment has changes, because there is nothing to adopt
-**Adopting a cell.** When nothing is stored for a case and its cell is clean (every line readable, no markers), the cell is the PDF's list, so it is saved as the original. The save happens before the cell is written.
- 
+  **Adopting a cell.** When nothing is stored for a case and its cell is clean (every line readable, no markers), the cell is the PDF's list, so it is saved as the original. The save happens before the cell is written.
+
 **Lines nothing explains.** A line in the cell that neither the original nor the comment accounts for is **kept**, and the comment is flagged. This happens when OA rewrites a comment from scratch or types a line in by hand. A comment counts as accounting for a test if it mentions it anywhere, even to swap it away and back, so an explicit change back is respected. A kept swap stays in its place. If a kept change no longer fits the new comment, it is **dropped**, and the flag says so. Nothing leaves the cell without a message.
- 
+
 **Other details.**
- 
+
 - A PDF line deleted from the cell by hand comes back whenever the case is updated, because the cell is output.
 - The cell is rewritten only when its content would change. A difference in spacing alone doesn't count.
 - The functions `run_sweep` and `apply_comment_updates` write by default, since that is their job, and take `dry_run=True` to preview. The command line does the opposite and previews unless given `--live`.
@@ -944,9 +952,9 @@ python -m app.sheet_case_mover
 It asks for a Case ID, and optionally a Payment Status and a Date Completed. The case is written to the Finished tab, in the first row after the last case, and only then deleted from Ongoing. If the write fails, the case is still in Ongoing. Moving cases is manual for now.
 
 **If a move is interrupted.** The case is written to Finished before it is deleted from Ongoing, so a failure in between leaves it in both tabs. Running the same move again is safe. It finds the case already in Finished and adds no second row. It fills only the blank cells it has a value for, leaves everything else alone, logs a warning, and then deletes the case from Ongoing.
- 
+
 It refuses, changing nothing and leaving the case in Ongoing, when the Finished row isn't a clean match for what it would write:
- 
+
 - **A different value in a column it would write,** for example another Price or Date Completed. The error names the columns. If the Finished row is right, delete the case's row from Ongoing by hand. Otherwise fix the Finished row, then run the move again.
 - **The case is in Finished more than once,** for example from a move that was retried before this was fixed. The error names the rows. Remove the extras first.
 
@@ -971,54 +979,54 @@ python -c "from app.sheet_client import get_client; from app.case_metadata impor
 The rules are in `app/case_metadata.py` and the Google Sheets calls are in `app/sheets_metadata_client.py`, so the rules can be tested without Google.
 
 ### The Services tab
- 
+
 Each row is one test. A row's `Code` is the code as the authorization PDF prints it, including the edition, for example `96101-WISC-V` (five digits, then letters, digits, or hyphens). A row answers to:
- 
+
 - its full code, `96101-WISC-V`
 - the part after the five digits, `WISC-V`, which is worked out automatically
 - anything in the `Aliases` column, separated by commas, such as `WISC`
-The `Name` column holds the text the PDF prints after the code, for example `Wechsler Intelligence Scale for Children - Ages 6 to 16 years`. It is the description on any line the sweep adds or restores, so it should be the full text, copied from a PDF. Line breaks and runs of spaces in it are collapsed to single spaces. A blank `Name` means the line shows only the code. Typing a `Name` into a comment doesn't work, since it is only for reading. The `Price` column is not used by the Comments sweep, but the separate pricing command reads it. Prices must be valid non-negative numbers. Supported formats include `1200`, `1200.50`, `$1,200.00`, and `1,200.5`. Missing, invalid, and duplicate-code pricing entries are reported.
+  The `Name` column holds the text the PDF prints after the code, for example `Wechsler Intelligence Scale for Children - Ages 6 to 16 years`. It is the description on any line the sweep adds or restores, so it should be the full text, copied from a PDF. Line breaks and runs of spaces in it are collapsed to single spaces. A blank `Name` means the line shows only the code. Typing a `Name` into a comment doesn't work, since it is only for reading. The `Price` column is not used by the Comments sweep, but the separate pricing command reads it. Prices must be valid non-negative numbers. Supported formats include `1200`, `1200.50`, `$1,200.00`, and `1,200.5`. Missing, invalid, and duplicate-code pricing entries are reported.
 
 Editing the tab needs no code change. The sweep reads it fresh each run. The tab is edited by people, so a problem in one row doesn't stop the rest:
- 
+
 - A row whose `Code` isn't a valid service code is skipped and reported. A test with no billing code can't be listed yet.
 - A name that points to more than one row is reported and not accepted until it's fixed, for example an alias that matches another test's abbreviation.
 - A missing tab, an empty tab, or a missing `Code` or `Aliases` header is reported, and the sweep carries on without test names.
-Problems appear in the report, and as a note on cell A1 of the Services tab. The note clears itself once the table is fixed. A note someone else has put on A1 is never overwritten, and the report says so instead. In a preview, the note is not written.
+  Problems appear in the report, and as a note on cell A1 of the Services tab. The note clears itself once the table is fixed. A note someone else has put on A1 is never overwritten, and the report says so instead. In a preview, the note is not written.
 
 ### Flags on the sheet
- 
-| What you see | What it means | Does it clear itself? |
-|---|---|---|
-| An orange Comments cell, with a note | A line in the comment couldn't be used, or something about the case's tests needs attention. Each line of the note says what and why. | Yes, once the comment is fixed and the sweep runs again |
-| A yellow row, with a note on the Case ID cell saying "Duplicate entry received" | The same case arrived again. Details from the PDF were refreshed, and Provider, Psychometrist, and Comments were left alone. | No. Clear it by hand, or it goes when the case moves to Finished. |
-| A note on the top-left cell of the Services tab | A problem with the Services table. | Yes, once the table is fixed and the sweep runs again |
-| `Provider Email  (not filled in: 'Dr Patel' isn't in the Contacts tab. ...)` | The name isn't in the `Contacts` tab. Add the person there, or check the spelling. The email cell is left alone. The same for `Psychometrist Email`. |
-| `... 'Dr S' is too short to match. Write the name in full, for example 'Dr Smith')` | A single letter can't be matched. Write the last name in full. |
-| `... 'Doe' could be John Doe, Jane Doe. Write more of the name, for example 'John Doe')` | The name fits more than one person, so none was chosen. Write more of it. |
-| `... the Contacts tab couldn't be used, so emails can't be looked up)` | The tab is missing, empty, or has no `Name` or `Email` column. The tab's own note says which. |
-| `... The old address was cleared)` | The provider or psychometrist changed to someone who couldn't be found, so the previous person's address was removed. |
- 
+
+| What you see                                                                             | What it means                                                                                                                                        | Does it clear itself?                                             |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| An orange Comments cell, with a note                                                     | A line in the comment couldn't be used, or something about the case's tests needs attention. Each line of the note says what and why.                | Yes, once the comment is fixed and the sweep runs again           |
+| A yellow row, with a note on the Case ID cell saying "Duplicate entry received"          | The same case arrived again. Details from the PDF were refreshed, and Provider, Psychometrist, and Comments were left alone.                         | No. Clear it by hand, or it goes when the case moves to Finished. |
+| A note on the top-left cell of the Services tab                                          | A problem with the Services table.                                                                                                                   | Yes, once the table is fixed and the sweep runs again             |
+| `Provider Email  (not filled in: 'Dr Patel' isn't in the Contacts tab. ...)`             | The name isn't in the `Contacts` tab. Add the person there, or check the spelling. The email cell is left alone. The same for `Psychometrist Email`. |
+| `... 'Dr S' is too short to match. Write the name in full, for example 'Dr Smith')`      | A single letter can't be matched. Write the last name in full.                                                                                       |
+| `... 'Doe' could be John Doe, Jane Doe. Write more of the name, for example 'John Doe')` | The name fits more than one person, so none was chosen. Write more of it.                                                                            |
+| `... the Contacts tab couldn't be used, so emails can't be looked up)`                   | The tab is missing, empty, or has no `Name` or `Email` column. The tab's own note says which.                                                        |
+| `... The old address was cleared)`                                                       | The provider or psychometrist changed to someone who couldn't be found, so the previous person's address was removed.                                |
+
 **What the lines in a Comments note mean**
- 
-| The line says | Meaning, and what to do |
-|---|---|
-| `... (skipped: unknown test 'wisk', did you mean WISC?)` | A test name isn't in the Services tab. Fix the spelling, or add the test to the tab. |
-| `Add: X  (skipped: X is already on this case)` | The case already has that test. Delete the line. |
-| `Change: X to Y  (skipped: X isn't on this case)` | The test to swap isn't on the case at that point. Fix the line, or its order. |
-| `... (kept: the cell has it from an earlier change, but this comment no longer includes it. ...)` | A change was applied before, and its line is gone from the comment. The test stays. Put the line back to keep it as a change, or delete the test's line from the cell to remove it. |
-| `... (kept: the cell has this line, but it isn't in the PDF's list or this comment. ...)` | Someone typed a line into the cell. It stays. Add it to the comment to keep it as a change, or delete it from the cell. |
-| `... (dropped: ...)` | An earlier change conflicts with the new comment, so it was removed from the cell. The reason is in the line. |
-| `Services Requested  (not changed: ...)` | The case's tests were left alone. The reason says why: a line in the cell can't be read, the original tests weren't saved and the cell is already changed, the case has no tests recorded, the saved original belongs to a different case (`Row N: the stored test list is for case X, not Y, so it was ignored`), or saving the original failed. |
- 
+
+| The line says                                                                                     | Meaning, and what to do                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `... (skipped: unknown test 'wisk', did you mean WISC?)`                                          | A test name isn't in the Services tab. Fix the spelling, or add the test to the tab.                                                                                                                                                                                                                                                              |
+| `Add: X  (skipped: X is already on this case)`                                                    | The case already has that test. Delete the line.                                                                                                                                                                                                                                                                                                  |
+| `Change: X to Y  (skipped: X isn't on this case)`                                                 | The test to swap isn't on the case at that point. Fix the line, or its order.                                                                                                                                                                                                                                                                     |
+| `... (kept: the cell has it from an earlier change, but this comment no longer includes it. ...)` | A change was applied before, and its line is gone from the comment. The test stays. Put the line back to keep it as a change, or delete the test's line from the cell to remove it.                                                                                                                                                               |
+| `... (kept: the cell has this line, but it isn't in the PDF's list or this comment. ...)`         | Someone typed a line into the cell. It stays. Add it to the comment to keep it as a change, or delete it from the cell.                                                                                                                                                                                                                           |
+| `... (dropped: ...)`                                                                              | An earlier change conflicts with the new comment, so it was removed from the cell. The reason is in the line.                                                                                                                                                                                                                                     |
+| `Services Requested  (not changed: ...)`                                                          | The case's tests were left alone. The reason says why: a line in the cell can't be read, the original tests weren't saved and the cell is already changed, the case has no tests recorded, the saved original belongs to a different case (`Row N: the stored test list is for case X, not Y, so it was ignored`), or saving the original failed. |
+
 A comment that was cleared completely, while its changes still show in the cell, also gets an orange Comments cell, with `kept` lines, although the cell is empty. Put the lines back, or delete the tests from the cell, and it clears.
- 
+
 The sheet's own flags only ever set a background color and a note. They never change text color, so OA's blue and red markings for attended and no-show cases are left alone.
- 
+
 To clear a duplicate flag: select the row, then Fill color, then Reset, then right-click the Case ID cell and choose Delete note. Don't use "Clear formatting", which also removes the text colors.
- 
+
 If a case needs removing, delete its row. Clearing its cells leaves the fill and notes behind, and a stale hidden entry too.
- 
+
 A flagged comment that is deleted entirely, when nothing has been applied to the case, keeps its orange fill and note. That is a known gap.
 
 ## Screenshot Matcher
@@ -1087,6 +1095,108 @@ It is the screenshot's last-modified time on Dropbox, not the time the move ran,
 - A move that finds the case already in Finished with different values, or in Finished more than once, refuses with an error and changes nothing. The matcher doesn't catch that error per case, so a refusal ends the whole run, and the cases after it are not moved until the Finished row is fixed. A clean retry after an interruption no longer adds a duplicate row.
 - Any image file in the claimant's folder counts as a submission, and its name isn't checked, because screenshot names vary by device. In practice the folder holds only the screenshot, so several images should be rare. If there are several, it picks the first by file path in alphabetical order, which is arbitrary, so Date Completed could come from any of them. Treating several images as ambiguous, as it does for several matching folders, is a possible change.
 
+## Billing Summary
+
+The billing summary workflow aggregates daily billing amounts from PDF files stored in configured Dropbox folders and updates a separate Google spreadsheet.
+
+### Configuration
+
+Add the following variables to `.env`:
+
+```dotenv
+BILLING_GOOGLE_SHEETS_ID=
+BILLING_WORKSHEET_NAME=Billing
+DROPBOX_BILLING_FOLDERS="/BILLING- Shelton,/BILLING- Nguyen"
+```
+
+The billing spreadsheet must be different from the main scheduler spreadsheet. The existing Google service account must have access to the billing spreadsheet.
+
+The billing worksheet must contain the following headers in row 1:
+
+- `Date`
+- `Total Price`
+- `unresolved`
+
+Both `GOOGLE_SHEETS_ID` and `BILLING_GOOGLE_SHEETS_ID` must be configured and must refer to different spreadsheets.
+
+Billing folder paths must be absolute, non-root Dropbox paths. Duplicate and overlapping folders are rejected to prevent double-counting PDFs.
+
+Use a separate sandbox billing spreadsheet and test Dropbox folders during development.
+
+### Supported filenames
+
+| Filename                                  | Behavior                                 |
+| ----------------------------------------- | ---------------------------------------- |
+| `12.14.2026 Billing 150.00.pdf`           | Extracts the amount from the filename    |
+| `12.14.2026 Billing 150.pdf`              | Supports whole-number amounts            |
+| `12.14.2026 Billing.pdf`                  | Extracts the total from the PDF contents |
+| `12.14.2026 Billing Pending approval.pdf` | Adds an unresolved comment               |
+| `12.14.2026 Missing information.pdf`      | Adds an unresolved comment               |
+
+PDF contents are read using the existing `pdfplumber` dependency. An explicit filename amount takes precedence over PDF contents.
+
+Recognized PDF total labels are:
+
+- `Grand Total`
+- `Total Amount`
+- `Total Charges`
+- `Total`
+
+`Total Due` and `Amount Due` are not accepted because they may represent outstanding balances rather than billing charges.
+
+Repeated identical totals are accepted. Conflicting totals or missing recognized totals are reported as unresolved. A valid zero-dollar billing total is supported.
+
+These labels must still be verified against representative billing PDFs before production use.
+
+### Running the billing summary
+
+Dry run (default):
+
+```bash
+python -m scripts.check_billing_summary
+```
+
+Live update:
+
+```bash
+python -m scripts.check_billing_summary --live
+```
+
+Always review the dry-run output before executing a live update.
+
+### Worksheet behavior
+
+- combines billing amounts from all configured Dropbox folders by date
+- normalizes supported worksheet date formats
+- stores newly inserted dates as spreadsheet dates
+- preserves existing unresolved comments and avoids duplicate comments
+- skips unchanged prices to avoid unnecessary writes
+- logs differences before replacing existing prices with recalculated Dropbox totals
+- rejects duplicate or unrecognized worksheet dates before writing
+- prevents new date insertion when recognized summary rows are present
+- uses RAW value updates to prevent comments from being interpreted as formulas
+
+### Limitations
+
+- invalid or ambiguous filenames stop the entire billing summary run before worksheet updates; their full Dropbox paths and parsing errors are reported for correction
+- negative amounts, refunds, and mixed numeric/comment filenames are not currently supported
+- empty, corrupt, unreadable, or ambiguous PDFs prevent price updates for affected dates, while valid dates can still be processed; unresolved PDF errors are recorded in the worksheet
+- PDF extraction requires readable text and recognized total labels; scanned PDFs requiring OCR are not supported
+- production PDF total labels must be validated to distinguish billing charges from outstanding balances
+- existing manual price corrections may be overwritten by recalculated Dropbox totals
+- existing text dates are not automatically migrated
+- generic billing PDFs are downloaded again on each run; revision-based caching is a possible future improvement
+- automatic insertion above summary rows is not supported
+- billing execution is manual; scheduler integration and concurrent-run protection are not included
+
+### Tests
+
+```bash
+python -m pytest tests/test_billing_summary.py tests/test_billing_pdf_reader.py tests/test_billing_sheet_updates.py -v
+```
+
+The billing tests cover filename parsing, configuration, PDF extraction, error handling, worksheet date normalization, duplicate-date protection, comment preservation, dry-run safety, numeric date insertion, and repeated-run idempotency. Worksheet tests use mocks and do not modify live Google Sheets.
+
 ## Testing
 
 ### Automated tests
@@ -1138,79 +1248,79 @@ python -c "from app.pdf_extractor import extract_schedule_data as e; [print(k, v
 ```
 
 ### Trying the sheet by hand
- 
+
 Use your own sandbox sheet, never the production one.
- 
+
 1. Add a case: `python -m app.ongoing_row_mapper`, with a sample PDF.
 2. Type a note in that case's Comments cell, for example:
- 
+
 ```text
 Provider: Dr. Doe
 Add: wms
 ```
- 
+
 3. Preview the sweep: `python -m app.apply_comment_updates`. It writes nothing. Read the report, and check that the sheet didn't change.
 4. Apply it: `python -m app.apply_comment_updates --live`. The Provider column is filled, the Services Requested cell has a new last line ending in `(added)`, and the Comments cell is not orange.
 5. Run `--live` again. It should write nothing and say `Tests: already up to date, no change`.
 6. Make a deliberate typo in the comment, such as `Provder:`, and run the sweep again. The Comments cell should turn orange with a note that suggests the right spelling.
- 
+
 For the full set of checks after a change to the sweep, including rewritten and cleared comments, rows that move, cases that can't be updated, and two sweeps running at once, follow [docs/manual_check_apply_test_changes.md](docs/manual_check_apply_test_changes.md). Scenarios 1 to 16 and 19 can also be run automatically, with [the live check](#live-check-of-the-sweep).
 
 ### Live check of the sweep
- 
+
 `scripts/check_sweep_live.py` runs scenarios 1 to 16 and 19 of the [manual check](docs/manual_check_apply_test_changes.md) automatically, against the real Google Sheets API, so a change to the sweep can be re-verified in one command. Use your own sandbox sheet, never production.
- 
+
 ```bash
 python -m scripts.check_sweep_live                 # everything
 python -m scripts.check_sweep_live --list          # show the groups, and touch nothing
 python -m scripts.check_sweep_live --only 6,15     # just these scenarios, with their groups
 python -m scripts.check_sweep_live --only moves    # just one group
 ```
- 
+
 It prints the sandbox sheet's title first, then each check as `[OK]` or `[FAILED]`, and ends with a count. The exit code is 0 only if every check passed.
- 
+
 **How it stays safe**
- 
+
 - It works only on scratch tabs that it creates, named `SweepCheck ...`, and deletes them at the end. A scratch tab left by a run that failed is removed at the start of the next one.
 - The sweep is handed a stand-in spreadsheet that gives it only those tabs and refuses every other name, even if a real tab has that name, so it can't reach a real tab.
 - Everything the sweep reads and writes is made up by the script, including a small Services table, so a result never depends on what the sandbox happens to hold.
 - It runs the sweep's real command line from a temporary folder, so its lock file and logs never touch the project folder.
- 
+
 **Groups.** Scenarios that share sweeps run together, each group on a scratch tab of its own, so a group can be run alone. Asking for one scenario runs its whole group, and says so.
- 
-| Group | Scenarios |
-|---|---|
-| `chain` | 1, 2, 3 |
-| `flags` | 4, 5, 10 |
-| `nothing-stored` | 11, 12, 13, 14 |
-| `rewrites` | 6, 7, 8, 9 |
-| `moves` | 15, 16 |
-| `interrupted-move` | 19 |
+
+| Group              | Scenarios      |
+| ------------------ | -------------- |
+| `chain`            | 1, 2, 3        |
+| `flags`            | 4, 5, 10       |
+| `nothing-stored`   | 11, 12, 13, 14 |
+| `rewrites`         | 6, 7, 8, 9     |
+| `moves`            | 15, 16         |
+| `interrupted-move` | 19             |
 
 Scenario 19 runs the real `move_case_to_finished` with a worksheet whose delete fails, so that a move is interrupted after the case has been written to Finished. It then checks that running the move again adds no second row and finishes the job, that a blank cell is filled in, and that a Finished row which disagrees, or a case in Finished twice, makes it refuse and change nothing.
- 
+
 **Why it takes a while.** Google allows 60 read requests a minute per user, and the sweep and the checks together would spend that quickly. Every request goes through a pacer that keeps to 45 a minute, and a request refused for being over the limit is tried again after a pause. A full run takes several minutes, and a single group takes less. Lines such as `(pausing 51 s to stay under Google's per-minute request limit)` are normal.
- 
+
 **Reading a failure.** The sweep's report is printed above the checks, and a failing check says what it expected and what it found. Compare that with the scenario in the manual check. A mismatch is either a bug, or a rule worth changing on purpose. If it is a rule, change the code, the tests, the README, the manual check, and the script together, and take a scenario's expected results from the manual check, not from what the sweep happened to print.
- 
+
 **What it doesn't cover**
- 
+
 - Scenarios 17 (the pause) and 18 (the lock, including two real processes at once) stay in the manual check and the unit tests.
 - The orange fill on the Comments cell. It checks the note, which the sweep writes together with the fill.
 - The screenshot matcher, the DOCX pipeline, and Task Scheduler.
- 
+
 The helpers that need no Google (the request pacer and its retry, choosing which scenarios to run, and picking a case out of a report) are tested in `tests/test_check_sweep_live.py`, which runs with the rest of the suite.
 
 ### Live check of the reminders
- 
+
 `scripts/check_reminders_live.py` runs the reminders command against the real Google Sheets API and, for the groups that send, the real Microsoft account, so a change to the reminders can be re-verified in one command. Use your own sandbox sheet, never production.
- 
+
 **Before the first run**
- 
+
 1. In the sandbox sheet's `Contacts` tab, have two rows named `Dr. Jane Smith` and `Dr. John Doe` (or pick other names with `--providers "Name One,Name Two"`), and put **your own two email addresses** on them. Those are the only people it can ever email.
 2. Have the four Microsoft settings in `.env` (see [Microsoft Graph Setup](#microsoft-graph-setup)). The groups that don't send don't need them.
 3. Run it on a weekday. On a weekend no reminder is sent, so it refuses to start.
- 
+
 ```bash
 python -m scripts.check_reminders_live --list              # show the groups, and touch nothing
 python -m scripts.check_reminders_live --plan              # what it would do, and touch nothing
@@ -1218,44 +1328,44 @@ python -m scripts.check_reminders_live --only plumbing     # one group
 python -m scripts.check_reminders_live --only 6,10         # just these scenarios, with their groups
 python -m scripts.check_reminders_live                     # everything
 ```
- 
+
 It prints the sandbox sheet's title first, then each check as `[OK]` or `[FAILED]`, then ends with a count. The exit code is 0 only if every check passed. A `[NOTE]` is something to read, and counts as neither.
- 
+
 **Groups.** Each group runs on scratch tabs of its own, so it can be run alone. Asking for one scenario runs its whole group, and says so.
- 
-| Group | Scenarios | What it shows | Emails |
-|---|---|---|---|
-| `plumbing` | | A preview of the made-up cases, and that a provider who isn't found stops it | none |
-| `quiet` | 3, 9, 11 | A due reminder with no usable address, a `Reminders Sent` tab that is damaged or filled in by hand, and whether failure alerts are on | none |
-| `test-mode` | 6, 10 | `--live --test`: `[TEST]` emails to the first provider only, nobody copied, nothing logged; and the lock | about 6, all marked `[TEST]` |
-| `failures` | 7, 8 | A wrong sender and a wrong secret, which Microsoft refuses; then a run that sends what failed | 3, real |
-| `sends` | 1, 2, 4, 5, 12 | A real send to four cases: each goes to its own provider, a psychometrist's address is never used, only the overdue notice copies the Director, the log rows, a rerun that sends nothing, and a case added afterwards. Then the repeat overdue notice (scenario 12) | 7, real |
+
+| Group       | Scenarios      | What it shows                                                                                                                                                                                                                                                       | Emails                       |
+| ----------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| `plumbing`  |                | A preview of the made-up cases, and that a provider who isn't found stops it                                                                                                                                                                                        | none                         |
+| `quiet`     | 3, 9, 11       | A due reminder with no usable address, a `Reminders Sent` tab that is damaged or filled in by hand, and whether failure alerts are on                                                                                                                               | none                         |
+| `test-mode` | 6, 10          | `--live --test`: `[TEST]` emails to the first provider only, nobody copied, nothing logged; and the lock                                                                                                                                                            | about 6, all marked `[TEST]` |
+| `failures`  | 7, 8           | A wrong sender and a wrong secret, which Microsoft refuses; then a run that sends what failed                                                                                                                                                                       | 3, real                      |
+| `sends`     | 1, 2, 4, 5, 12 | A real send to four cases: each goes to its own provider, a psychometrist's address is never used, only the overdue notice copies the Director, the log rows, a rerun that sends nothing, and a case added afterwards. Then the repeat overdue notice (scenario 12) | 7, real                      |
 
 **Scenario 12, the repeat overdue notice.** Two cases are made up whose Day 11 notice is already in the log. One has its `Sent On` date typed in, the way a person types it, dated two business days ago; the other has no date. The check shows how Google gives the typed date back (a `[NOTE]` line), then runs three days against the same tabs: today, when the dated case gets a repeat and the undated one is reported as needing attention; one business day later, when nothing is sent, because the count starts again from the repeat; and two business days later, when the second repeat goes out, counted from the date the first repeat logged. It also shows that the date the command writes reads back from Google as the right day. Only the first of the three days is the real date. The other two are given to the command as if it were later, so the log rows for them carry those later dates, on a scratch tab that is deleted.
- 
+
 **The `yes` prompt.** Before any group that sends, it shows the sandbox sheet's title and the two addresses, and waits for you to type `yes`. Anything else ends the run with nothing sent.
- 
+
 **How it stays safe**
- 
+
 - It works only on scratch tabs that it creates, named `ReminderCheck ...`, and deletes them at the end, even when a check fails. A scratch tab left by a run that was cut off is removed at the start of the next one.
 - The reminders command is handed a stand-in spreadsheet that maps `Ongoing`, `Finished` and `Reminders Sent` to the scratch tabs and refuses every other name, so it can't reach a real tab. The only real tab it reads is `Contacts`, once, to find the two providers.
 - Every case is made up by the script. Your `.env` is read for the Microsoft settings and never changed. For the run, real sending is switched on, the test address is the first provider, and the doctors' copy goes to both test addresses, as in the real `.env`, so a real doctor's address in `.env` is never emailed. A notice to the first provider is therefore copied to the second only.
 - Every request to Microsoft goes through a guard that blocks an email sent or copied to anyone but the two providers, and any address that isn't Microsoft's, whatever the rest of the script does.
 - It refuses to run unless the sheet's title contains `sandbox`.
 - It runs the command from a temporary folder, so its lock file and logs never touch the project folder.
- 
+
 **After a group that sends: check the inboxes.** The script ends with a list of what each of the two inboxes should now hold, per case and subject. Open both inboxes, and the `Sent Items` of the sending mailbox, and compare the counts. A real run is only proven when the mail arrived, and Microsoft accepting an email (`202`) is not proof of that.
- 
+
 **Reading a failure.** The command's report is printed above the checks, and a failing check says what it expected and what it found. Compare that with the scenario. A mismatch is either a bug, or a rule worth changing on purpose. If it is a rule, change the code, the tests, the README and the script together.
- 
+
 **Why it takes a while.** Google allows 60 read requests a minute, so every request goes through the same pacer as the sweep's check. Lines such as `(pausing 51 s to stay under Google's per-minute request limit)` are normal.
- 
+
 **What it doesn't cover**
- 
+
 - The wording of the emails. The tests check what each email says. Dr. approves the wording.
 - That the Mail.Send permission is limited to the support mailbox (an Exchange policy, set by an admin).
 - Task Scheduler, and a reminder missed because the command didn't run that day (see Known gaps).
- 
+
 The parts that need no Google or Microsoft (choosing groups, the guards, the stand-in spreadsheet, the checks themselves, run against fakes) are tested in `tests/test_check_reminders_live.py`, which runs with the rest of the suite.
 
 ## Troubleshooting
@@ -1337,64 +1447,64 @@ The tab must be named exactly `Services`. The sweep still runs without it, and f
 See [Flags on the sheet](#flags-on-the-sheet) for what each one means and how to clear it.
 
 **The sweep ran but nothing changed**
- 
+
 The command previews by default, and the report starts with `DRY RUN`. Run it again with `--live`.
- 
+
 **`Test changes can't be applied: the Ongoing tab has no 'Services Requested' column`**
- 
+
 The Ongoing tab needs a `Services Requested` header to apply test changes. It was probably renamed or removed. See [Tabs and columns](#tabs-and-columns). Provider and Psychometrist still apply.
- 
+
 **A test in a comment isn't being added or swapped**
- 
+
 Check these, in order:
- 
+
 1. The line is in `Add:` or `Change: X to Y` form, and the case's row has a Case ID.
 2. The Comments cell is orange. If so, its note says why: an unknown name, a change that doesn't fit the case, or `not changed`.
 3. The report doesn't say the Services tab couldn't be loaded.
 4. The sweep was run with `--live`.
- 
+
 **`Services Requested  (not changed: ...)` in a Comments note**
- 
+
 The sweep deliberately left that case's tests alone. The reason follows `not changed`, and [Flags on the sheet](#flags-on-the-sheet) lists each one: a line in the cell that can't be read, original tests that weren't saved while the cell already shows changes, a case with no tests recorded, a saved original that belongs to a different case, or a save that failed.
- 
+
 **A test deleted from the comment is still in the cell**
- 
+
 That's deliberate. Tests are only ever added or swapped, so a deleted line keeps its test and flags the comment. Put the line back to keep it, or delete the test's line from the cell to remove it.
 
 **I can't tell what a scheduled sweep did**
- 
+
 Read `logs/sweep.log`. Each run has a `Sweep started` line, the report, and a `Sweep finished` line. A start with no finish means it failed or is still running. Failures, with their traceback, are also in `logs/sweep_error.log`. In Task Scheduler, the task's Last Run Result shows a non-zero value when the run failed.
- 
+
 **`Could not read config/settings.json` in `sweep.log`**
- 
+
 The sweep was started somewhere other than the project root, so it couldn't find the settings. It still ran, but it logged to a `logs/` folder in the wrong place, and email alerts were off for that run. In a scheduled task, set "Start in" to the project root.
- 
+
 **`sweep.log` is growing quickly**
- 
+
 A case that stays flagged is logged in full, with the whole report, on every run until someone fixes it. The note on its Comments cell says how. See Known gaps.
 
 **`Another live sweep is already running`**
- 
+
 A live sweep holds `sweep.lock`, in the folder the command was started from, and the message says which process, since when, and how old the lock is. If that run is still going, wait: this run did nothing, which is correct. If nothing is running, the run that held it was killed. The lock heals itself: once it is older than 15 minutes (`sweep_lock_stale_minutes`), the next live run takes it over. To use the sweep sooner, delete `sweep.lock`. The DOCX pipeline has its own, separate `scheduler.lock`, which never expires.
- 
+
 **`Took over a stale sweep lock` in `sweep.log`**
- 
+
 An earlier live run never gave its lock back, because it was killed (a power cut, a closed window, `taskkill`) or ran longer than the limit. An occasional one is fine. If it keeps happening, look at the `Sweep finished` lines before it. Runs that take close to the limit mean `sweep_lock_stale_minutes` is too low for the sheet.
- 
+
 **A scheduled sweep succeeds but nothing seems to happen**
- 
+
 A run that finds the lock held exits successfully by design, so Task Scheduler shows no failure. Look for `Sweep skipped (live)` in `logs/sweep.log`. Skips on every run mean a lock is stuck, or a run takes longer than the interval.
 
 **`Case ID ... is already in Finished (row N) with different values for: ...`**
- 
+
 The case is in both tabs, and the Finished row doesn't match what the move would write. Nothing was changed. This usually means someone corrected the Finished row after an earlier move was interrupted, or the case was re-opened. If the Finished row is right, delete the case's row from Ongoing by hand. Otherwise fix the Finished row, then run the move again.
- 
+
 **`Case ID ... appears N times in Finished`**
- 
+
 The case has more than one row in Finished, probably from a move that was retried before this was fixed. Remove the extra rows, keeping the correct one, then run the move again.
- 
+
 **`Case ID ... was already in Finished (row N), so no row was added`**
- 
+
 This is a warning, not an error. An earlier move wrote the case to Finished and was interrupted before removing it from Ongoing. This run finished the job by removing it, and added no second row. If the message ends with `Filled in: ...`, those blank cells in the Finished row were filled from the Ongoing row.
 
 ## Security
@@ -1436,7 +1546,7 @@ Use your own Dropbox app and your own copy of the sheet while developing. Produc
 - `app/run_lock.py` provides locking for the Comments sweep and the shared `pricing.lock` used by live pricing, screenshot-based moves, and manual case moves. The DOCX pipeline continues to use its own `scheduler.lock`.
 
 **Known gaps**
- 
+
 - The DOCX pipeline and the sheet are not connected. Cases are added to the sheet by hand.
 - The screenshot matcher prints its output to the console only, so a scheduled run of it would leave no record. Its output includes patient names, so what to log, and where, needs a decision.
 - The sweep's lock covers two live sweeps only. It doesn't stop the screenshot matcher, or someone inserting, deleting, or sorting rows, while a sweep is running. A sweep reads the sheet once and then writes by row number, so a row shifted during the few seconds of a run can make it write to the wrong row.
